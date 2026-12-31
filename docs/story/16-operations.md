@@ -35,6 +35,11 @@ QV_AUDIT_ROTATE_KEEP=10
 
 # 8. Let Kubernetes kill the pod cleanly.
 QV_SHUTDOWN_TIMEOUT_MS=30000
+
+# Optional: worker threads for signing hybrid-suite tokens. Default 2, started
+# on first use. Up to 8 requests per worker queue; beyond that, issue
+# returns 503 POOL_OVERLOADED.
+# QV_SIGN_WORKERS=2
 ```
 
 If one of these isn't set for you, you haven't operated qv-server yet.
