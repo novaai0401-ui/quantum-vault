@@ -1,9 +1,10 @@
 # Sigvault CI — runs on every push and PR.
 #
-# Three guarantees this workflow makes:
+# Four guarantees this workflow makes:
 #   1. Server stays zero-dep (dep-audit)
 #   2. Server tests pass on Linux + macOS + Windows
 #   3. Conformance vectors pass
+#   4. Rust core tests pass and the CLI builds
 
 name: CI
 
@@ -62,9 +63,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      # qv-server imports ../qv-sdk/src, which needs the Noble packages.
+      - name: Install SDK dependencies (locked)
+        working-directory: qv-sdk
+        run: npm ci --ignore-scripts
       - name: Run server tests
         working-directory: qv-server
         run: npm test
+      - name: Run SDK tests
+        working-directory: qv-sdk
+        run: npm test
+
+  rust:
+    name: rust (test qv-core, build qv-cli)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # rustup ships with the runner image, so no third-party action is needed.
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      # Same flags as release.yml, so a warning fails here and not mid-release.
+      - name: Test qv-core
+        run: cargo test --locked -p qv-core --features falcon
+        env:
+          RUSTFLAGS: '-D warnings'
+      - name: Build qv-cli
+        run: cargo build --locked -p qv-cli
 
   sbom:
     name: SBOM (CycloneDX 1.5)
