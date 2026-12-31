@@ -88,6 +88,10 @@ services:
         value: "2"              # free-plan CPU count
       - key: QV_CORS_ORIGIN
         value: "*"              # tighten to the qv-docs origin in production
+      # Render terminates TLS in front of this service. Set this to the addresses
+      # Render's proxy connects from, or all callers share one rate limit.
+      # - key: QV_TRUSTED_PROXY_CIDRS
+      #   value: ""
       - key: QV_MASTER_KEY_HEX
         sync: false             # set manually in the Render dashboard
     # Paid plan only: uncomment to get a persistent disk for the keystore.

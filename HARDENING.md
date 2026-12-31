@@ -110,18 +110,14 @@ Sigvault speaks plain HTTP. Terminate one hop upstream
 QV_TRUSTED_PROXY_CIDRS="10.0.0.0/8"   # your proxies, or "none" if there are none
 ```
 
-Without this, anyone who can reach the port directly can forge their IP and
-bypass the admin CIDR allowlist and the rate limits.
+`X-Forwarded-For` is ignored unless it comes from one of these. Keep the list
+narrow: anything inside it can claim any client IP.
 
 ### Refuse plaintext keys
 
-```bash
-QV_REQUIRE_SEALED_KEYSTORE=true
-```
-
-Set this once the server has booted on v4.0 or later. The loader otherwise
-still accepts the old plaintext key format, so anyone able to write
-`keystore.json` could plant a key without knowing the master key.
+This is the default. `QV_REQUIRE_SEALED_KEYSTORE=false` turns it off so that a
+pre-v4.0 keystore can be sealed. Use it for one start only: while it is off,
+anyone able to write `keystore.json` can plant a key without the master key.
 
 ### Strip inbound `X-Forwarded-For`
 

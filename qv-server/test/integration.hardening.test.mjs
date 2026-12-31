@@ -60,17 +60,17 @@ test('extractClientIp only believes trusted proxies', () => {
   assert.equal(extractClientIp(req('10.0.0.2', '1.1.1.1, 198.51.100.7, 10.0.0.3'), trusted), '198.51.100.7');
   assert.equal(extractClientIp(req('10.0.0.2'), trusted), '10.0.0.2');
   assert.equal(extractClientIp(req('10.0.0.2', '1.1.1.1'), loadTrustedProxies({ QV_TRUSTED_PROXY_CIDRS: 'none' })), '10.0.0.2');
-  assert.equal(loadTrustedProxies({}), null);
+  assert.deepEqual(loadTrustedProxies({}), []);
 });
 
 test('spoofed X-Forwarded-For cannot pass the admin allowlist', () => withDir(async (dir) => {
-  const s = await boot(dir, { QV_ADMIN_ALLOW_CIDRS: '10.0.0.0/8', QV_TRUSTED_PROXY_CIDRS: 'none' });
+  const s = await boot(dir, { QV_ADMIN_ALLOW_CIDRS: '10.0.0.0/8' });
   try {
     assert.equal((await keygen(s.base, { 'x-forwarded-for': '10.1.1.1' })).status, 403);
   } finally { await s.stop(); }
 }));
 
-test('a swapped verifying key or planted plaintext key stops the boot', () => withDir(async (dir) => {
+test('by default, a swapped verifying key or planted plaintext key stops the boot', () => withDir(async (dir) => {
   const file = join(dir, 'keystore.json');
   let s = await boot(dir);
   const ids = [(await (await keygen(s.base)).json()).keyId];
@@ -79,7 +79,7 @@ test('a swapped verifying key or planted plaintext key stops the boot', () => wi
   })).json()).keyId);
   await s.stop();
 
-  s = await boot(dir, { QV_REQUIRE_SEALED_KEYSTORE: 'true' });
+  s = await boot(dir);
   assert.ok(s.base, 'an untouched sealed keystore must load');
   await s.stop();
 
@@ -99,7 +99,17 @@ test('a swapped verifying key or planted plaintext key stops the boot', () => wi
   const ks = JSON.parse(good);
   ks[ids[0]] = { sk: b64(evil.signingKey), vk: b64(evil.verifyingKey), ek: b64(evil.encryptKey), createdAt: 1 };
   writeFileSync(file, JSON.stringify(ks));
-  s = await boot(dir, { QV_REQUIRE_SEALED_KEYSTORE: 'true' });
+  s = await boot(dir);
   assert.equal(s.exitCode, 1);
   assert.match(s.stderr, /KEYSTORE_NOT_SEALED/);
+
+  // The documented upgrade path: opt out once, then the default works again.
+  rmSync(join(dir, 'chains'), { recursive: true, force: true });
+  s = await boot(dir, { QV_REQUIRE_SEALED_KEYSTORE: 'false' });
+  assert.ok(s.base, s.stderr);
+  await s.stop();
+  assert.equal(JSON.parse(readFileSync(file, 'utf8'))[ids[0]].sealed, true);
+  s = await boot(dir);
+  assert.ok(s.base, s.stderr);
+  await s.stop();
 }));

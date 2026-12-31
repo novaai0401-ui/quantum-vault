@@ -42,6 +42,7 @@ before(async () => {
       QV_DATA_DIR: dataDir, QV_ADMIN_TOKEN_SHA256: SHA,
       QV_WORKERS: '0', QV_AUDIT_STDOUT: 'false',
       QV_ADMIN_ALLOW_CIDRS: '10.0.0.0/8',
+      QV_TRUSTED_PROXY_CIDRS: '127.0.0.1',
       QV_METRICS_ALLOW_CIDRS: '10.0.0.0/8',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -78,7 +79,7 @@ test('public endpoints still reachable from any IP', async () => {
   assert.equal(r.status, 200);
 });
 
-test('X-Forwarded-For is honoured (10.0.0.5 is allowed)', async () => {
+test('X-Forwarded-For from a trusted proxy is honoured (10.0.0.5 is allowed)', async () => {
   const r = await fetch(`${BASE}/v3/keygen`, {
     method: 'POST',
     headers: {

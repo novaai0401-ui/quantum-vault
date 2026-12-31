@@ -114,12 +114,12 @@ enforced **after** rate-limit and **before** bearer-check, so:
 
 Set `QV_TRUSTED_PROXY_CIDRS` to the addresses of your reverse proxies.
 `X-Forwarded-For` is then believed only when the connection comes from
-one of them. Use `none` if there is no proxy.
+one of them.
 
-If it is unset, the last hop is believed from **any** peer. Anyone who can
-reach the port directly can then forge the header, which bypasses both the
-CIDR allowlist and per-IP rate limits. The server warns at boot when an
-allowlist is configured without it.
+If it is unset or `none`, the header is ignored and the connecting address
+is used. Behind a proxy that means every caller shares the proxy's IP, so
+rate limits and the CIDR allowlist apply to the proxy, not the client. The
+server logs one warning when it ignores the header and the setting is unset.
 
 ### Metrics integration
 

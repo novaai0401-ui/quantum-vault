@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/)
 
 _Tracking v4.3 — see [ROADMAP.md](./ROADMAP.md#v43--production-ready-server-6-weeks)._
 
+### ⚠ Breaking changes
+
+- **Servers behind a reverse proxy must set `QV_TRUSTED_PROXY_CIDRS`** to the
+  proxy's addresses (Helm: `trustedProxyCidrs`). Otherwise all callers share the
+  proxy's IP: they share one rate limit, and the CIDR allowlist checks the proxy
+  instead of the client. If the proxy's address is inside
+  `QV_ADMIN_ALLOW_CIDRS`, every caller passes the allowlist (the admin token is
+  still required).
+- **Plaintext keystores (pre-v4.0) no longer load**, and `rotate-master` refuses
+  them. To upgrade, start once with `QV_REQUIRE_SEALED_KEYSTORE=false` to seal
+  the keys, then remove the setting. Keystores that are already sealed need no
+  action.
+- **Tokens issued as `Dual` or `Triple` no longer verify.** Re-issue them.
+
 ### Security
 
 - **`Dual` (0x09) and `Triple` (0xFF) are now rejected.** They were never
@@ -19,14 +33,12 @@ _Tracking v4.3 — see [ROADMAP.md](./ROADMAP.md#v43--production-ready-server-6-
   `hybrid`.
 - **The verifying key decides the suite.** A token whose suite byte does not
   match its key fails with `SUITE_MISMATCH`, which blocks downgrades.
-
 - **Spoofed client IPs.** `X-Forwarded-For` was believed from any peer, so a
-  forged header bypassed the admin CIDR allowlist and rate limits. Set
-  `QV_TRUSTED_PROXY_CIDRS` to close this; unset keeps the old behaviour and
-  warns at boot when an allowlist is configured.
-- **Keystore tampering.** The server refuses to start if a verifying key does
-  not match its signing key, and warns when it loads a plaintext key.
-  `QV_REQUIRE_SEALED_KEYSTORE=true` refuses plaintext keys altogether.
+  forged header bypassed the admin CIDR allowlist and rate limits. It is now
+  ignored unless it comes from `QV_TRUSTED_PROXY_CIDRS`.
+- **Keystore tampering.** Plaintext keys are refused, because anyone able to
+  write `keystore.json` could plant one without the master key. The server also
+  refuses to start if a verifying key does not match its signing key.
 - The Falcon helper process no longer inherits `QV_*` secrets.
 - CI actions are pinned to commit hashes, and release jobs get only the
   permissions they need.

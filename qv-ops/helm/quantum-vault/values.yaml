@@ -116,6 +116,11 @@ pdb:
   enabled: false
   minAvailable: 1
 
+# Proxies allowed to report the client IP via X-Forwarded-For, e.g. your ingress
+# controller's pod CIDR. Set this whenever traffic arrives through an Ingress:
+# if blank the header is ignored, and all callers share the proxy's rate limit.
+trustedProxyCidrs: ""
+
 # CIDR allowlist for admin endpoints. Empty = allowlist disabled.
 adminAllowCidrs: ""
 metricsAllowCidrs: ""  # inherits adminAllowCidrs if blank

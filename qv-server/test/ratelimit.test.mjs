@@ -52,12 +52,8 @@ test('loadRateLimitConfig: rejects bad values', () => {
 
 // ─── extractClientIp ────────────────────────────────────────────────────────
 
-test('extractClientIp: X-Forwarded-For right-most wins', () => {
-  assert.equal(extractClientIp({ headers: { 'x-forwarded-for': '1.1.1.1, 2.2.2.2, 3.3.3.3' } }), '3.3.3.3');
-});
-
-test('extractClientIp: single-entry XFF', () => {
-  assert.equal(extractClientIp({ headers: { 'x-forwarded-for': '9.9.9.9' } }), '9.9.9.9');
+test('extractClientIp: X-Forwarded-For is ignored by default', () => {
+  assert.equal(extractClientIp({ headers: { 'x-forwarded-for': '9.9.9.9' }, socket: { remoteAddress: '127.0.0.1' } }), '127.0.0.1');
 });
 
 test('extractClientIp: falls back to socket.remoteAddress', () => {
@@ -179,7 +175,7 @@ test('limiter: sweep keeps recent IPs', () => {
 
 // ─── rateLimit middleware ───────────────────────────────────────────────────
 
-function mockReq(ip = '9.9.9.9') { return { headers: { 'x-forwarded-for': ip } }; }
+function mockReq(ip = '9.9.9.9') { return { headers: {}, socket: { remoteAddress: ip } }; }
 function mockRes() {
   return {
     _status: null, _headers: {}, _body: '',

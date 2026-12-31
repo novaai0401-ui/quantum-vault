@@ -41,11 +41,12 @@ QV_SHUTDOWN_TIMEOUT_MS=30000
 # returns 503 POOL_OVERLOADED.
 # QV_SIGN_WORKERS=2
 
-# Strongly recommended. Proxies allowed to report a client IP, or "none".
-# Unset means X-Forwarded-For is believed from anyone (see HARDENING.md).
+# Required behind a reverse proxy: the proxies allowed to report a client IP.
+# Unset or "none" ignores X-Forwarded-For, so all callers share the proxy's IP.
 QV_TRUSTED_PROXY_CIDRS="10.0.0.0/8"
-# Strongly recommended. Refuse keystore entries that are not sealed.
-QV_REQUIRE_SEALED_KEYSTORE=true
+# Plaintext keystore entries are refused by default. To upgrade a pre-v4.0
+# keystore, start once with this set to false, then remove it.
+# QV_REQUIRE_SEALED_KEYSTORE=false
 ```
 
 If one of these isn't set for you, you haven't operated qv-server yet.

@@ -131,17 +131,17 @@ export function loadRateLimitConfig(env = process.env) {
 // ─── Client IP extraction ───────────────────────────────────────────────────
 /**
  * Load QV_TRUSTED_PROXY_CIDRS: the proxies allowed to report a client IP.
- *   unset  → X-Forwarded-For is trusted from ANY peer (legacy; spoofable by
- *            anyone who can reach the server directly). Returns null.
- *   "none" → X-Forwarded-For is always ignored.
- *   list   → trusted only when the connecting peer is in the list.
+ *   unset or "none" → X-Forwarded-For is always ignored.
+ *   list            → trusted only when the connecting peer is in the list.
  */
 export function loadTrustedProxies(env = process.env) {
   const raw = (env.QV_TRUSTED_PROXY_CIDRS ?? '').trim();
-  if (!raw) return null;
   return raw.toLowerCase() === 'none' ? [] : loadCidrList(raw);
 }
-export const TRUSTED_PROXIES = loadTrustedProxies();
+const TRUSTED_PROXIES = loadTrustedProxies();
+
+/** True when the operator has not said whether there is a proxy in front. */
+export const PROXIES_UNDECLARED = !process.env.QV_TRUSTED_PROXY_CIDRS?.trim();
 
 /**
  * Client IP for rate limits, the CIDR allowlist and audit. Walks
@@ -153,7 +153,6 @@ export function extractClientIp(req, trusted = TRUSTED_PROXIES) {
   const xff  = req?.headers?.['x-forwarded-for'];
   const hops = typeof xff === 'string' ? xff.split(',').map(s => s.trim()).filter(Boolean) : [];
   if (hops.length === 0) return peer;
-  if (trusted === null) return hops[hops.length - 1];
 
   // Dual-stack sockets report IPv4 peers as ::ffff:a.b.c.d.
   const isTrusted = (ip) => trusted.length > 0

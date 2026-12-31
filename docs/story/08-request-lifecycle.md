@@ -126,7 +126,7 @@ If the bucket is empty, respond `429 Too Many Requests` with
 ### 10. CIDR allowlist (`cidr.mjs`)
 
 If `QV_ADMIN_ALLOW_CIDRS` is set, extract the client IP (from
-`X-Forwarded-For` last hop, falling back to `socket.remoteAddress`)
+`socket.remoteAddress`, or `X-Forwarded-For` from a trusted proxy)
 and check against the list. On miss, respond `403 IP_NOT_ALLOWED`
 and emit `auth.deny` + `qv_auth_denies_total{reason="cidr_denied"}`.
 

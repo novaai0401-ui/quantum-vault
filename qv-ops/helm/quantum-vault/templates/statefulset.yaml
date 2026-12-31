@@ -53,6 +53,10 @@ spec:
               value: "{{ .Values.rateLimits.authFailRpm }}"
             - name: QV_SHUTDOWN_TIMEOUT_MS
               value: "{{ .Values.shutdownTimeoutMs }}"
+            {{- if .Values.trustedProxyCidrs }}
+            - name: QV_TRUSTED_PROXY_CIDRS
+              value: {{ .Values.trustedProxyCidrs | quote }}
+            {{- end }}
             {{- if .Values.adminAllowCidrs }}
             - name: QV_ADMIN_ALLOW_CIDRS
               value: {{ .Values.adminAllowCidrs | quote }}

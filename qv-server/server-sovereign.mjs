@@ -39,7 +39,7 @@ import {
 import { loadAdminConfig, requireAdmin }       from './auth.mjs';
 import {
   loadRateLimitConfig, createLimiter, rateLimit,
-  readJsonBounded, extractClientIp, TRUSTED_PROXIES,
+  readJsonBounded, extractClientIp, PROXIES_UNDECLARED,
 } from './ratelimit.mjs';
 import {
   loadSecurityConfig, applySecurityHeaders,
@@ -198,10 +198,15 @@ function metered(category, handler) {
 const CIDR_CFG = loadCidrConfig();
 if (CIDR_CFG.admin.length > 0) {
   console.log(`✔ Admin CIDR allowlist: ${CIDR_CFG.admin.length} range(s)`);
-  if (TRUSTED_PROXIES === null) {
-    console.warn('⚠  QV_TRUSTED_PROXY_CIDRS is not set — anyone who can reach this port directly can '
-      + 'forge X-Forwarded-For and bypass the CIDR allowlist and rate limits.');
-  }
+}
+// Behind an undeclared proxy every caller shares the proxy's IP, so rate limits
+// and the allowlist act on the proxy. Say so once instead of failing silently.
+let proxyWarned = !PROXIES_UNDECLARED;
+function warnUndeclaredProxy(req) {
+  if (proxyWarned || !req.headers['x-forwarded-for']) return;
+  proxyWarned = true;
+  console.warn(`⚠  Ignoring X-Forwarded-For from ${req.socket.remoteAddress}. If that is your reverse `
+    + 'proxy, add it to QV_TRUSTED_PROXY_CIDRS; if you have no proxy, set it to "none".');
 }
 function cidrGate(list, onDeny) {
   return (handler) => (req, res, m) => {
@@ -403,7 +408,7 @@ function keysMatch(sk, vk) {
       || Buffer.from(vk.subarray(2592)).equals(sk.subarray(-64));
 }
 
-const REQUIRE_SEALED = process.env.QV_REQUIRE_SEALED_KEYSTORE === 'true';
+const REQUIRE_SEALED = process.env.QV_REQUIRE_SEALED_KEYSTORE !== 'false';
 
 async function loadKeystore() {
   await ensureChainStore();
@@ -413,7 +418,8 @@ async function loadKeystore() {
   let migrated = 0;
   for (const [keyId, v] of Object.entries(raw)) {
     // v4.0-β format: { sk_sealed, sk_ek_sealed, vk, ek_hash, label, createdAt, sealed: true }
-    // legacy format: { sk, vk, ek, label, createdAt }  → auto-migrate to sealed.
+    // legacy format: { sk, vk, ek, label, createdAt }  → refused unless
+    // QV_REQUIRE_SEALED_KEYSTORE=false, which seals it on load.
     let signingKey, encryptKey;
     if (v.sealed) {
       try {
@@ -425,10 +431,12 @@ async function loadKeystore() {
       }
     } else {
       // Anyone able to write this file could plant a key here without knowing
-      // the master key, so operators can switch the legacy format off.
+      // the master key, so the legacy format is refused by default.
       if (REQUIRE_SEALED) {
-        throw new Error(`KEYSTORE_NOT_SEALED: keyId=${keyId} is stored in plaintext and `
-          + 'QV_REQUIRE_SEALED_KEYSTORE=true');
+        throw new Error(`KEYSTORE_NOT_SEALED: keyId=${keyId} is stored in plaintext. `
+          + 'If this is a pre-v4.0 keystore you trust, start once with '
+          + 'QV_REQUIRE_SEALED_KEYSTORE=false to seal it, then remove the setting. '
+          + 'Otherwise treat keystore.json as tampered with.');
       }
       console.warn(`⚠  keyId=${keyId} was stored in plaintext; sealing it now. `
         + 'If you did not expect a legacy key, treat keystore.json as tampered with.');
@@ -1183,6 +1191,7 @@ let shutdownCtl = null;
 const server = createServer(async (req, res) => {
   // 0. Request-Id: accept from caller if safe, else mint UUID. Echoed back.
   const reqId = extractOrMintRequestId(req);
+  warnUndeclaredProxy(req);
   applyRequestId(req, res, reqId);
   // W3C Trace Context (limitation #8). Inherit traceparent if present,
   // mint a fresh trace otherwise. Every audit event carries traceId+spanId.
