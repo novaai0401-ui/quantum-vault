@@ -39,7 +39,7 @@ import {
 import { loadAdminConfig, requireAdmin }       from './auth.mjs';
 import {
   loadRateLimitConfig, createLimiter, rateLimit,
-  readJsonBounded, extractClientIp,
+  readJsonBounded, extractClientIp, TRUSTED_PROXIES,
 } from './ratelimit.mjs';
 import {
   loadSecurityConfig, applySecurityHeaders,
@@ -198,6 +198,10 @@ function metered(category, handler) {
 const CIDR_CFG = loadCidrConfig();
 if (CIDR_CFG.admin.length > 0) {
   console.log(`✔ Admin CIDR allowlist: ${CIDR_CFG.admin.length} range(s)`);
+  if (TRUSTED_PROXIES === null) {
+    console.warn('⚠  QV_TRUSTED_PROXY_CIDRS is not set — anyone who can reach this port directly can '
+      + 'forge X-Forwarded-For and bypass the CIDR allowlist and rate limits.');
+  }
 }
 function cidrGate(list, onDeny) {
   return (handler) => (req, res, m) => {
@@ -388,6 +392,19 @@ function b64ue(u8){ return Buffer.from(u8).toString('base64url'); }
 function b64ud(s) { return new Uint8Array(Buffer.from(s, 'base64url')); }
 function hex2u8(h){ return new Uint8Array(Buffer.from(h, 'hex')); }
 
+// The verifying key sits outside the sealed envelope. Check it against the
+// signing key so that editing keystore.json cannot swap in someone else's.
+// FIPS 204 secret keys carry SHAKE256(pk) at bytes 64..128; an SLH-DSA secret
+// key ends with its own public key.
+function keysMatch(sk, vk) {
+  const tr = createHash('shake256', { outputLength: 64 }).update(vk.subarray(0, 2592)).digest();
+  if (!tr.equals(sk.subarray(64, 128))) return false;
+  return suiteForVerifyingKey(vk) !== SUITE_IDS.Hybrid
+      || Buffer.from(vk.subarray(2592)).equals(sk.subarray(-64));
+}
+
+const REQUIRE_SEALED = process.env.QV_REQUIRE_SEALED_KEYSTORE === 'true';
+
 async function loadKeystore() {
   await ensureChainStore();
   cleanupStaleTmp(KS_FILE);
@@ -407,9 +424,20 @@ async function loadKeystore() {
         continue;
       }
     } else {
+      // Anyone able to write this file could plant a key here without knowing
+      // the master key, so operators can switch the legacy format off.
+      if (REQUIRE_SEALED) {
+        throw new Error(`KEYSTORE_NOT_SEALED: keyId=${keyId} is stored in plaintext and `
+          + 'QV_REQUIRE_SEALED_KEYSTORE=true');
+      }
+      console.warn(`⚠  keyId=${keyId} was stored in plaintext; sealing it now. `
+        + 'If you did not expect a legacy key, treat keystore.json as tampered with.');
       signingKey = b64d(v.sk);
       encryptKey = b64d(v.ek);
       migrated++;
+    }
+    if (!keysMatch(signingKey, b64d(v.vk))) {
+      throw new Error(`KEYSTORE_TAMPERED: verifying key does not match signing key for keyId=${keyId}`);
     }
     keystore.set(keyId, {
       signingKey, verifyingKey: b64d(v.vk), encryptKey,

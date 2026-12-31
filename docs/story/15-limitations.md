@@ -217,6 +217,25 @@ does enforce one-time use, or track `mutationCtr` in the caller.
 **Fix.** Needs a decision: strict one-time use would break callers that
 present the same access token on several requests.
 
+### L18 — The published Docker image does not start
+
+**What.** `qv-server/Dockerfile` copies only `qv-server/`, but the server
+imports `../qv-sdk/src/index.mjs`, which needs the Noble packages. The
+container exits with `ERR_MODULE_NOT_FOUND`. The Render blueprint has the
+same missing install step.
+
+**Workaround.** Run from a checkout after `npm ci` in `qv-sdk/`.
+
+**Fix.** Build from the repository root and include the SDK.
+
+### L19 — Falcon depends on an archived upstream
+
+**What.** Falcon comes from PQClean, which has been archived and gets no more
+fixes (RUSTSEC-2026-0162, -0163, -0165). RUSTSEC-2026-0651 also has no fix;
+it needs the `serialization` feature, which qv-core does not enable.
+
+**Workaround.** Prefer ML-DSA-87 or the Hybrid suite.
+
 ## The philosophy
 
 Three rules about limitations:

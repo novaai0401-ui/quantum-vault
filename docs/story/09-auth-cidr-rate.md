@@ -112,12 +112,14 @@ enforced **after** rate-limit and **before** bearer-check, so:
 
 ### The X-Forwarded-For subtlety
 
-We read the **last hop** from `X-Forwarded-For`, falling back to
-`socket.remoteAddress`. Our reverse proxy is expected to strip any
-client-supplied `X-Forwarded-For` and set its own. If you deploy
-without a trusted reverse proxy, you must set
-`QV_RATE_LIMIT_DISABLED=false` and `QV_ADMIN_ALLOW_CIDRS=""` and
-rely only on the bearer, because an attacker can forge XFF.
+Set `QV_TRUSTED_PROXY_CIDRS` to the addresses of your reverse proxies.
+`X-Forwarded-For` is then believed only when the connection comes from
+one of them. Use `none` if there is no proxy.
+
+If it is unset, the last hop is believed from **any** peer. Anyone who can
+reach the port directly can then forge the header, which bypasses both the
+CIDR allowlist and per-IP rate limits. The server warns at boot when an
+allowlist is configured without it.
 
 ### Metrics integration
 

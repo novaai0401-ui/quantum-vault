@@ -27,6 +27,8 @@
  * DoS-resistant even against spoofed-IP floods on upstream hops.
  */
 
+import { loadCidrList, matchesAny } from './cidr.mjs';
+
 const CATEGORIES = ['public', 'verify', 'admin', 'authFail'];
 
 export const DEFAULTS = {
@@ -128,23 +130,37 @@ export function loadRateLimitConfig(env = process.env) {
 
 // ─── Client IP extraction ───────────────────────────────────────────────────
 /**
- * Right-most X-Forwarded-For entry is the nearest proxy — left-most is the
- * original client, which the client could spoof. For rate-limiting purposes
- * the LAST hop (closest to us) is the most honest. When no XFF header,
- * fall back to socket remoteAddress.
- *
- * Note: in multi-proxy setups, operators must configure their outermost
- * trusted proxy to clear/rewrite XFF so we see only hops we trust. This is
- * documented in docs/deployment.md (TODO).
+ * Load QV_TRUSTED_PROXY_CIDRS: the proxies allowed to report a client IP.
+ *   unset  → X-Forwarded-For is trusted from ANY peer (legacy; spoofable by
+ *            anyone who can reach the server directly). Returns null.
+ *   "none" → X-Forwarded-For is always ignored.
+ *   list   → trusted only when the connecting peer is in the list.
  */
-export function extractClientIp(req) {
-  const xff = req?.headers?.['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.length > 0) {
-    const parts = xff.split(',').map(s => s.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
-  }
-  const sock = req?.socket?.remoteAddress;
-  return sock || 'unknown';
+export function loadTrustedProxies(env = process.env) {
+  const raw = (env.QV_TRUSTED_PROXY_CIDRS ?? '').trim();
+  if (!raw) return null;
+  return raw.toLowerCase() === 'none' ? [] : loadCidrList(raw);
+}
+export const TRUSTED_PROXIES = loadTrustedProxies();
+
+/**
+ * Client IP for rate limits, the CIDR allowlist and audit. Walks
+ * X-Forwarded-For from the right (nearest hop), skipping trusted proxies: hops
+ * further left are supplied by the client and cannot be believed.
+ */
+export function extractClientIp(req, trusted = TRUSTED_PROXIES) {
+  const peer = req?.socket?.remoteAddress || 'unknown';
+  const xff  = req?.headers?.['x-forwarded-for'];
+  const hops = typeof xff === 'string' ? xff.split(',').map(s => s.trim()).filter(Boolean) : [];
+  if (hops.length === 0) return peer;
+  if (trusted === null) return hops[hops.length - 1];
+
+  // Dual-stack sockets report IPv4 peers as ::ffff:a.b.c.d.
+  const isTrusted = (ip) => trusted.length > 0
+    && matchesAny(ip.replace(/^::ffff:(?=\d+\.)/i, ''), trusted);
+  let ip = peer;
+  while (hops.length > 0 && isTrusted(ip)) ip = hops.pop();
+  return ip;
 }
 
 // ─── Token bucket ───────────────────────────────────────────────────────────

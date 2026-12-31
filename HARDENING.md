@@ -104,6 +104,25 @@ In Kubernetes: `kernel.core_pattern=|/bin/false` via init container.
 Sigvault speaks plain HTTP. Terminate one hop upstream
 (Caddy / nginx / Envoy). Recipes: [docs/story/16-operations.md](./docs/story/16-operations.md).
 
+### Name your proxies
+
+```bash
+QV_TRUSTED_PROXY_CIDRS="10.0.0.0/8"   # your proxies, or "none" if there are none
+```
+
+Without this, anyone who can reach the port directly can forge their IP and
+bypass the admin CIDR allowlist and the rate limits.
+
+### Refuse plaintext keys
+
+```bash
+QV_REQUIRE_SEALED_KEYSTORE=true
+```
+
+Set this once the server has booted on v4.0 or later. The loader otherwise
+still accepts the old plaintext key format, so anyone able to write
+`keystore.json` could plant a key without knowing the master key.
+
 ### Strip inbound `X-Forwarded-For`
 
 If a client sets `X-Forwarded-For` themselves, they can spoof their IP

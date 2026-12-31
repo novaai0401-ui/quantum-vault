@@ -3,10 +3,12 @@
  * Run: node --test qv-server/test/integration.shutdown.test.mjs
  */
 
-import { test, before, after } from 'node:test';
+import { test } from 'node:test';
 import assert                  from 'node:assert/strict';
 import { spawn }               from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { request }             from 'node:http';
+import { once }                from 'node:events';
 import { tmpdir }              from 'node:os';
 import { join, dirname }       from 'node:path';
 import { fileURLToPath }       from 'node:url';
@@ -26,20 +28,13 @@ function waitFor(url, ms = 5000) {
   })();
 }
 
-function waitForExit(child, ms = 5000) {
-  return new Promise((resolve, reject) => {
-    const to = setTimeout(() => reject(new Error(`process did not exit in ${ms}ms`)), ms);
-    child.once('exit', (code) => { clearTimeout(to); resolve(code); });
-  });
-}
-
 // Node on Windows does not deliver SIGTERM/SIGINT to child processes as real
 // signals — it calls TerminateProcess, which bypasses our graceful-shutdown
 // handler. Signal-based drain is validated by unit tests; this end-to-end
 // test only runs on POSIX platforms where signals behave properly.
 const SIGNAL_OK = process.platform !== 'win32';
 
-test('graceful shutdown: /v3/health returns 503 during drain, then exits 0', { skip: !SIGNAL_OK && 'signals unsupported on win32' }, async (t) => {
+test('graceful shutdown: finishes in-flight requests, refuses new ones, exits 0', { skip: !SIGNAL_OK && 'signals unsupported on win32' }, async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'qv-sd-'));
   const PORT = 19600 + Math.floor(Math.random() * 300);
   const BASE = `http://127.0.0.1:${PORT}`;
@@ -70,40 +65,31 @@ test('graceful shutdown: /v3/health returns 503 during drain, then exits 0', { s
     const okBody = await ok.json();
     assert.ok(['ok', 'ready'].includes(okBody.status), `unexpected status: ${okBody.status}`);
 
-    // Trigger drain. On Windows, SIGTERM kills immediately via libuv, so we
-    // use the more-portable `process.kill(pid, 'SIGINT')` and hope for a clean
-    // exit — but on Win32, Node's SIGINT handler is honoured only in console
-    // apps. For this test we send SIGINT; fall back to asserting exit code.
-    const sig = process.platform === 'win32' ? 'SIGINT' : 'SIGTERM';
-    child.kill(sig);
+    // Hold a request open across the signal by withholding its body.
+    const payload = JSON.stringify({ keyId: 'missing', token: 'aa' });
+    const inflight = request(`${BASE}/v3/token/verify`, {
+      method: 'POST', agent: false,
+      headers: { 'content-type': 'application/json', 'content-length': payload.length },
+    });
+    const response = once(inflight, 'response');
+    inflight.flushHeaders();
+    await new Promise(r => setTimeout(r, 300));
 
-    // Poll health briefly; on platforms where graceful runs, we should see 503.
-    // On platforms where the signal is hard-killing (Win SIGTERM), the
-    // connection will error — that's still a valid shutdown, just not graceful.
-    let sawDraining = false;
-    const drainDeadline = Date.now() + 1500;
-    while (Date.now() < drainDeadline) {
-      try {
-        const r = await fetch(`${BASE}/v3/health`);
-        if (r.status === 503) {
-          const body = await r.json();
-          assert.equal(body.status, 'draining');
-          sawDraining = true;
-          break;
-        }
-      } catch { break; } // server already closed
-      await new Promise(r => setTimeout(r, 50));
-    }
+    // Listen before signalling, so a fast exit cannot be missed.
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(8000) });
+    child.kill('SIGTERM');
+    await new Promise(r => setTimeout(r, 300));
 
-    const code = await waitForExit(child, 5000);
-    // Clean exit on signal-handling platforms → 0; hard-kill exit is platform-dependent.
-    // Assert that at minimum the process terminated.
-    assert.ok(code !== null, 'process must exit');
+    assert.equal(child.exitCode, null, 'must wait for the in-flight request');
+    await assert.rejects(fetch(`${BASE}/v3/live`), 'new connections are refused while draining');
 
-    if (process.platform !== 'win32') {
-      assert.ok(sawDraining, '/v3/health should have returned 503 during drain');
-      assert.equal(code, 0, 'graceful shutdown should exit 0');
-    }
+    inflight.end(payload);
+    const [res] = await response;
+    res.resume();
+    assert.equal(res.statusCode, 404, 'in-flight request still gets its answer');
+
+    const [code] = await exited;
+    assert.equal(code, 0, 'graceful shutdown should exit 0');
   } finally {
     try { child.kill('SIGKILL'); } catch {}
     try { rmSync(dataDir, { recursive: true, force: true }); } catch {}

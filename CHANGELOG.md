@@ -20,6 +20,18 @@ _Tracking v4.3 — see [ROADMAP.md](./ROADMAP.md#v43--production-ready-server-6-
 - **The verifying key decides the suite.** A token whose suite byte does not
   match its key fails with `SUITE_MISMATCH`, which blocks downgrades.
 
+- **Spoofed client IPs.** `X-Forwarded-For` was believed from any peer, so a
+  forged header bypassed the admin CIDR allowlist and rate limits. Set
+  `QV_TRUSTED_PROXY_CIDRS` to close this; unset keeps the old behaviour and
+  warns at boot when an allowlist is configured.
+- **Keystore tampering.** The server refuses to start if a verifying key does
+  not match its signing key, and warns when it loads a plaintext key.
+  `QV_REQUIRE_SEALED_KEYSTORE=true` refuses plaintext keys altogether.
+- The Falcon helper process no longer inherits `QV_*` secrets.
+- CI actions are pinned to commit hashes, and release jobs get only the
+  permissions they need.
+- Patched `ctutils`, `cmov`, `block-buffer`, `serde_json` and `anyhow`.
+
 ### Fixed
 
 - `/v3/health` no longer fails when the verify queue is non-empty.

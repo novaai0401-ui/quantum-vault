@@ -40,6 +40,12 @@ QV_SHUTDOWN_TIMEOUT_MS=30000
 # on first use. Up to 8 requests per worker queue; beyond that, issue
 # returns 503 POOL_OVERLOADED.
 # QV_SIGN_WORKERS=2
+
+# Strongly recommended. Proxies allowed to report a client IP, or "none".
+# Unset means X-Forwarded-For is believed from anyone (see HARDENING.md).
+QV_TRUSTED_PROXY_CIDRS="10.0.0.0/8"
+# Strongly recommended. Refuse keystore entries that are not sealed.
+QV_REQUIRE_SEALED_KEYSTORE=true
 ```
 
 If one of these isn't set for you, you haven't operated qv-server yet.
