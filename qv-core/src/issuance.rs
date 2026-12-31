@@ -22,7 +22,13 @@ pub struct IssueParams<'a> {
 }
 
 /// Issue a new Sigvault token (ML-DSA-87 default path).
+///
+/// Only suite 0x05 is signed here. Any other suite byte is refused so a token
+/// can never claim a stronger suite than the one that signed it.
 pub fn issue_token(p: IssueParams<'_>) -> QVResult<QVRawToken> {
+    if p.suite != SuiteId::Dilithium5 {
+        return Err(QVError::UnknownSuite(p.suite.as_byte()));
+    }
     let (shell, msg) = prepare_unsigned(
         p.suite, p.token_type, p.ttl_secs, p.device_fp,
         p.claims, p.encrypt_key, p.chain,

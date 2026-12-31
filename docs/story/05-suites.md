@@ -4,8 +4,8 @@
 
 NIST's post-quantum contest produced three signature standards:
 ML-DSA (Dilithium), Falcon, and SLH-DSA (SPHINCS+). Each makes a
-different trade-off. Sigvault supports the first two and will
-likely add SLH-DSA in v4.5 once there's demand.
+different trade-off. Sigvault supports the first two, and combines
+ML-DSA with SLH-DSA in the Hybrid suite.
 
 ## The suite byte
 
@@ -18,6 +18,7 @@ format evolve without bumping the protocol version.
 | ML-DSA-87 (Dilithium5) | `0x05` | 4 864 B | 2 592 B | 4 627 B | Baseline | Baseline |
 | Falcon-512 | `0x10` | 1 281 B | 897 B | 666 B | Slower to sign | **6× faster** to verify |
 | Falcon-1024 | `0x11` | 2 305 B | 1 793 B | 1 280 B | Slower | ~3× faster verify |
+| Hybrid (ML-DSA-87 + SLH-DSA-SHA2-256f) | `0x20` | 5 024 B | 2 656 B | 54 483 B | ~1 s in JS | ~30 ms in JS |
 
 (Numbers from NIST reference benchmarks; signatures are worst-case.)
 
@@ -48,11 +49,28 @@ PQClean reference.
 - Use Falcon-1024 only if you need 192-bit classical security
   (most deployments don't).
 
-### Not yet supported
+### Hybrid
 
-- **SLH-DSA (SPHINCS+)** — hash-based signatures. Extremely conservative,
-  no lattice assumptions, but signatures are ~8–49 KB depending on
-  parameter set. Adding later.
+Two signatures from unrelated mathematics, and both must verify. ML-DSA
+rests on lattice problems; SLH-DSA rests only on SHA-2. If either one is
+broken, by a quantum computer or a new attack, tokens still cannot be forged.
+Payloads also get a fresh key and a 192-bit nonce per token.
+
+- Use for low-volume, high-value tokens: root credentials, release signing.
+- Tokens are ~55 KB (~110 KB as hex), so they do not fit in HTTP headers or
+  cookies. Send them in a request body.
+- Create with `generateHybridKeypair()` or `POST /v3/keygen {"suite":"hybrid"}`.
+  Existing keys cannot be upgraded; create a new key and move to it.
+- Available in the JavaScript SDK and qv-server only. qv-core rejects `0x20`.
+
+It protects the mathematics, not the machine. A stolen signing key, master key
+or server still defeats it, as it would any suite.
+
+### Not supported
+
+- **Dual (`0x09`) and Triple (`0xFF`)** — reserved bytes that were never
+  implemented. Older releases signed them with ML-DSA-87 alone. Issue and
+  verify now reject them.
 - **ML-KEM (Kyber)** — key encapsulation, not signatures. Relevant
   only if we add a future transport-security mode.
 
@@ -62,10 +80,11 @@ In `qv-server/server-sovereign.mjs`, the `/v3/token/issue` handler
 maps a string name to a suite byte:
 
 ```javascript
-const suiteId = { dilithium5: SUITE_IDS.Dilithium5 }[suite];
+const keySuite = suiteNameOf(entry);
+const suite    = body.suite ?? keySuite;   // anything else → 400 INVALID_SUITE
 ```
 
-Today only `dilithium5` is wired into the HTTP surface; Falcon
+`dilithium5` and `hybrid` are wired into the HTTP surface; Falcon
 dispatch lives in `qv-sdk/src/index.mjs` and is reachable via the
 SDKs directly. Extending the server to expose `falcon512` / `falcon1024`
 is a one-line change plus tests.

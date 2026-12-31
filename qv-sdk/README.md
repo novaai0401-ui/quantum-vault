@@ -47,7 +47,7 @@ console.log(result.claims); // { sub: 'user-123', role: 'admin' }
 | | JWT (RS256 / ES256) | Sigvault (ML-DSA-87) |
 |---|---|---|
 | Quantum-safe | ❌ | ✅ NIST FIPS 204 |
-| Payload encrypted | ❌ base64 only | ✅ XChaCha20-Poly1305 |
+| Payload encrypted | ❌ base64 only | ✅ ChaCha20-Poly1305 (XChaCha20 in the Hybrid suite) |
 | Replay protection | Timestamps only | HYDRA mutation chain (stateful) |
 | Signature size | 256 B | 4 627 B (ML-DSA-87) / 666 B (Falcon-512) |
 | Deps | varies | Pure JS — `@noble/*` only |
@@ -57,7 +57,7 @@ console.log(result.claims); // { sub: 'user-123', role: 'admin' }
 - `generateKeypair()` / `MutationChain`
 - `issueToken({ ... })` / `verifyToken({ ... })` / `inspectToken(...)`
 - `issueTokenAt({ chainSeed, counter, ... })` — stateless issue for serverless
-- `encrypt(plaintext, key, nonce, aad?)` / `decrypt(...)` — XChaCha20-Poly1305 primitive
+- `encrypt(plaintext, key, nonce, aad?)` / `decrypt(...)` — ChaCha20-Poly1305 primitive
 - `randomBytes(n)` — re-exported from `@noble/hashes` so you don't need to install it
 - TypeScript declarations (`index.d.ts`) — TS consumers get full types out of the box
 - Wire-format compatible with the Rust `qv-core` and the REST server

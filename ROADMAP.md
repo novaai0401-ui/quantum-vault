@@ -53,7 +53,7 @@ Grouped by domain, ordered by blocker severity.
 | **C-5** | Revocation is in-memory only. | Restart loses revocations. |
 | **C-6** | No third-party cryptographic audit. | Enterprise adoption blocker. |
 | **C-7** | Falcon FP sampler side-channel posture is inherited from PQClean, not independently measured. | Known weakness category. |
-| **C-8** | `SuiteId::Dual` / `Triple` reserved but not implemented. | No hybrid defense-in-depth path. |
+| **C-8** | `SuiteId::Dual` / `Triple` reserved but not implemented. | Addressed by the Hybrid suite `0x20` (JS SDK + server); Rust port outstanding. |
 
 ### Operational / server
 

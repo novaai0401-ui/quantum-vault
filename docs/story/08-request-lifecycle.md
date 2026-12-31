@@ -144,7 +144,7 @@ success, the handler runs.
 ### 12. Handler execution
 
 For `/v3/token/issue`:
-1. Read body with `readJsonBounded` (64 KiB cap). On exceed: 413.
+1. Read body with `readJsonBounded` (128 KiB cap). On exceed: 413.
 2. Validate claims shape via `validateClaims()`. On violation: 400 + stable code.
 3. Look up the key in `keystore` Map and the chain state in `chains` Map.
 4. Call `issueToken()`:

@@ -63,6 +63,32 @@ mod tests {
     }
 
     #[test]
+    fn reserved_suites_rejected() {
+        let (sk, vk) = generate_keypair().expect("keygen");
+        let ek = test_encrypt_key();
+        let mut claims = Claims::new();
+        claims.insert("sub", "user-123");
+
+        for suite in [SuiteId::Dual, SuiteId::Triple] {
+            let mut chain = MutationChain::new([0x44; 32]);
+            let refused = issue_token(IssueParams {
+                suite, token_type: TokenType::Access, ttl_secs: 3600, device_fp: None,
+                claims: &claims, signing_key: &sk, encrypt_key: &ek, chain: &mut chain,
+            });
+            assert!(matches!(refused, Err(QVError::UnknownSuite(_))));
+
+            // A mislabelled token carrying a genuine ML-DSA signature.
+            let (mut raw, msg) = crate::issuance::prepare_unsigned(
+                suite, TokenType::Access, 3600, None, &claims, &ek, &mut chain,
+            ).expect("prepare");
+            raw.signature = crate::crypto::sign(&sk, &msg).expect("sign");
+            let verify_chain = MutationChain::from_state([0x44; 32], 0);
+            let result = verify_token(&raw, &vk, &ek, &verify_chain);
+            assert!(matches!(result, Err(QVError::UnknownSuite(_))));
+        }
+    }
+
+    #[test]
     fn expired_token_rejected() {
         let (sk, vk) = generate_keypair().expect("keygen");
         let ek = test_encrypt_key();

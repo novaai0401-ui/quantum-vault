@@ -6,13 +6,13 @@ use crate::error::{QVError, QVResult};
 pub enum SuiteId {
     /// ML-DSA-87 (Dilithium-5) only — NIST FIPS 204
     Dilithium5 = 0x05,
-    /// ML-DSA-87 + ML-KEM-1024 (Kyber-1024) dual-lattice — NIST FIPS 203+204
+    /// Reserved, not implemented. `issue_token` / `verify_token` reject it.
     Dual = 0x09,
     /// Falcon-512 — PQClean, PQ-128, ≤666B variable-length signature
     Falcon512 = 0x10,
     /// Falcon-1024 — PQClean, PQ-256, ≤1280B variable-length signature
     Falcon1024 = 0x11,
-    /// Triple: ML-DSA-87 + ML-KEM-1024 + SPHINCS+-256 (hash-based) — maximum security
+    /// Reserved, not implemented. `issue_token` / `verify_token` reject it.
     Triple = 0xFF,
 }
 
@@ -52,10 +52,10 @@ impl SuiteId {
     pub fn name(self) -> &'static str {
         match self {
             SuiteId::Dilithium5 => "ML-DSA-87 (Suite 0x05)",
-            SuiteId::Dual => "ML-DSA-87 + ML-KEM-1024 (Suite 0x09)",
+            SuiteId::Dual => "Dual (Suite 0x09, reserved, not implemented)",
             SuiteId::Falcon512 => "Falcon-512 (Suite 0x10)",
             SuiteId::Falcon1024 => "Falcon-1024 (Suite 0x11)",
-            SuiteId::Triple => "ML-DSA-87 + ML-KEM-1024 + SPHINCS+-256 (Suite 0xFF)",
+            SuiteId::Triple => "Triple (Suite 0xFF, reserved, not implemented)",
         }
     }
 }

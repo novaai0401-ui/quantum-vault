@@ -27,7 +27,11 @@ export const SUITE_IDS: {
   readonly Falcon512:  0x10;
   /** Reserved — Falcon-1024. SDK does NOT sign Falcon (yet). See README. */
   readonly Falcon1024: 0x11;
+  /** ML-DSA-87 AND SLH-DSA-SHA2-256f; both signatures must verify. */
+  readonly Hybrid:     0x20;
+  /** Reserved, not implemented. Issue and verify reject it. */
   readonly Dual:       0x09;
+  /** Reserved, not implemented. Issue and verify reject it. */
   readonly Triple:     0xFF;
 };
 
@@ -44,6 +48,12 @@ export const SIG_LEN:     4627;
 export const VK_LEN:      2592;
 /** ML-DSA-87 signing-key seed length in bytes. */
 export const SK_SEED_LEN: 32;
+/** Hybrid signing-key length in bytes. */
+export const HYBRID_SK_LEN:  number;
+/** Hybrid verifying-key length in bytes. */
+export const HYBRID_VK_LEN:  number;
+/** Hybrid signature length in bytes. */
+export const HYBRID_SIG_LEN: number;
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
@@ -150,7 +160,7 @@ export interface IssueTokenParams {
   claims:          Claims;
   /** Time-to-live in seconds. Default 3600. */
   ttl?:            number;
-  /** Suite byte. Default `SUITE_IDS.Dilithium5`. */
+  /** Suite byte. Defaults to the signing key's suite; any other value throws. */
   suite?:          number;
   /** Token-type byte. Default `TOKEN_TYPES.Access`. */
   tokenType?:      number;
@@ -180,7 +190,7 @@ export interface IssueTokenResult {
 export interface VerifyTokenParams {
   /** Token bytes or hex string. */
   token:        Uint8Array | string;
-  /** 2592-byte ML-DSA-87 verifying key. */
+  /** 2592-byte ML-DSA-87 or 2656-byte Hybrid verifying key. Decides the required suite. */
   verifyingKey: Uint8Array;
   /** 32-byte XChaCha20-Poly1305 key. */
   encryptKey:   Uint8Array;
@@ -242,6 +252,15 @@ export interface InspectResult {
 export function generateKeypair(): Keypair;
 
 /**
+ * Generate a Hybrid (suite 0x20) key. Tokens carry ~54 KB of signatures and
+ * take roughly a second of CPU to sign in pure JS; send them in request bodies.
+ */
+export function generateHybridKeypair(): Keypair;
+
+/** Suite byte required by a verifying key. Throws on an unknown length. */
+export function suiteForVerifyingKey(verifyingKey: Uint8Array): number;
+
+/**
  * Issue a new Sigvault token. The `chain` argument is mutated in place
  * (counter advanced by one). On a runtime without compression support
  * the `compress` option is downgraded to `false`.
@@ -293,10 +312,9 @@ export function inspectToken(token: Uint8Array | string): InspectResult;
 // ─── AEAD primitives (since v4.3.x) ─────────────────────────────────────
 
 /**
- * Encrypt arbitrary bytes with XChaCha20-Poly1305. The nonce must be
- * 32 bytes; the first 24 are the XChaCha nonce, the trailing 8 are
- * reserved (so the same nonce shape used inside a Sigvault token can
- * be reused here). The output is `ciphertext || 16-byte-tag`.
+ * Encrypt arbitrary bytes with ChaCha20-Poly1305. The nonce must be
+ * 32 random bytes, never reused with the same key; the cipher nonce is
+ * SHA3-256(nonce)[0..12]. The output is `ciphertext || 16-byte-tag`.
  */
 export function encrypt(
   plaintext: Uint8Array,

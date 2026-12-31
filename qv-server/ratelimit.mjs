@@ -19,7 +19,7 @@
  *   QV_RATE_LIMIT_DISABLED=true   — complete bypass for trusted meshes.
  *
  * Body-size cap (applied BEFORE JSON parsing):
- *   QV_MAX_BODY_BYTES      (default 65536 = 64 KiB)
+ *   QV_MAX_BODY_BYTES      (default 131072 = 128 KiB; one hex hybrid token is ~110 KB)
  *   QV_MAX_CLAIMS_BYTES    (default 16384 = 16 KiB, enforced at issue time)
  *
  * Memory: bounded. Periodic sweep drops IP entries idle > 5 minutes. A hard
@@ -50,7 +50,7 @@ export const PER_KEY_DEFAULTS = {
 };
 
 export const BODY_DEFAULTS = {
-  maxBodyBytes:   64 * 1024,
+  maxBodyBytes:   128 * 1024,
   maxClaimsBytes: 16 * 1024,
   maxIps:         100_000,
   idleSweepSec:   300,

@@ -101,7 +101,7 @@ exhaust resources, poison state, or discover other keys.
 **Our defence.**
 - Rate limits apply *regardless* of authentication. An authenticated
   flood of `/v3/keygen` calls hits the `admin` bucket first.
-- Body-size caps (`QV_MAX_BODY_BYTES`, 64 KiB) and claims caps
+- Body-size caps (`QV_MAX_BODY_BYTES`, 128 KiB) and claims caps
   (`QV_MAX_CLAIMS_BYTES`, 16 KiB; plus structural caps from
   `claims.mjs`) mean no single request can cost more than bounded
   CPU.

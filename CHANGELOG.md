@@ -11,8 +11,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/)
 
 _Tracking v4.3 — see [ROADMAP.md](./ROADMAP.md#v43--production-ready-server-6-weeks)._
 
+### Security
+
+- **`Dual` (0x09) and `Triple` (0xFF) are now rejected.** They were never
+  implemented: tokens under those labels carried only an ML-DSA-87 signature.
+  Tokens already issued with them stop verifying; re-issue as `dilithium5` or
+  `hybrid`.
+- **The verifying key decides the suite.** A token whose suite byte does not
+  match its key fails with `SUITE_MISMATCH`, which blocks downgrades.
+
+### Fixed
+
+- `/v3/health` no longer fails when the verify queue is non-empty.
+- Docs no longer claim suite 0x05 uses XChaCha20 in JavaScript (L16) or that
+  the server verify endpoints block replays (L17).
+
+### Changed
+
+- Default `QV_MAX_BODY_BYTES` is 128 KiB (was 64 KiB) to fit a hybrid token.
+
 ### Added
 
+- **Hybrid suite (0x20): ML-DSA-87 + SLH-DSA-SHA2-256f.** Both signatures must
+  verify, so breaking lattice cryptography alone does not allow forgery. Adds a
+  per-token AEAD key and 192-bit nonce. JS SDK: `generateHybridKeypair()`.
+  Server: `POST /v3/keygen {"suite":"hybrid"}`; signing runs on
+  `QV_SIGN_WORKERS` threads (default 2).
 - **Limitation-closure sweep (L2/L13/L15, I-2/I-5).**
   - **Key discovery document** — `GET /.well-known/sigvault-keys.json`
     lists every active (non-revoked) key with keyId, SHA3-256

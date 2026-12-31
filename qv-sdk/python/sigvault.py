@@ -133,7 +133,7 @@ class SigvaultClient:
         key_id:     str,
         claims:     Dict[str, str],
         ttl:        int = 3600,
-        suite:      str = "dilithium5",   # dilithium5 | dual | triple
+        suite:      str = "dilithium5",   # dilithium5 | hybrid (must match the key)
         token_type: str = "access",       # access | refresh | service
     ) -> Dict:
         """

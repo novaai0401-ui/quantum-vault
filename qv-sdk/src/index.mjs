@@ -8,7 +8,9 @@
  *
  * Cryptographic primitives:
  *  - ML-DSA-87 (Dilithium-5, NIST FIPS 204)  ← @noble/post-quantum
- *  - XChaCha20-Poly1305                        ← @noble/ciphers
+ *  - SLH-DSA-SHA2-256f (NIST FIPS 205)        ← @noble/post-quantum (Hybrid suite)
+ *  - ChaCha20-Poly1305, 96-bit derived nonce  ← @noble/ciphers (suite 0x05)
+ *  - XChaCha20-Poly1305, 192-bit nonce        ← @noble/ciphers (Hybrid suite 0x20)
  *  - SHA3-256                                  ← @noble/hashes
  *  - CSPRNG                                    ← @noble/hashes (WebCrypto under the hood)
  *
@@ -19,8 +21,10 @@
  */
 
 import { ml_dsa87 }         from '@noble/post-quantum/ml-dsa.js';
-import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
-import { sha3_256 }         from '@noble/hashes/sha3.js';
+import { slh_dsa_sha2_256f } from '@noble/post-quantum/slh-dsa.js';
+import { chacha20poly1305, xchacha20poly1305 } from '@noble/ciphers/chacha.js';
+import { sha3_256, sha3_512 } from '@noble/hashes/sha3.js';
+import { hkdf }             from '@noble/hashes/hkdf.js';
 import { randomBytes }      from '@noble/hashes/utils.js';
 
 // ─── Compression — platform-detected ────────────────────────────────────────
@@ -88,12 +92,27 @@ export const SUITE_IDS    = {
   Dilithium2: 0x03,             // ML-DSA-44  — reserved (PQ-128, smallest ML-DSA)
   Falcon512:  0x10,             // Falcon-512  — reserved (PQ-128, ~666B sig)
   Falcon1024: 0x11,             // Falcon-1024 — reserved (PQ-256, ~1280B sig)
-  Dual:       0x09, Triple: 0xFF,
+  Hybrid:     0x20,             // ML-DSA-87 AND SLH-DSA-SHA2-256f — both must verify
+  Dual:       0x09, Triple: 0xFF, // reserved, NOT implemented — issue and verify reject them
 };
 export const TOKEN_TYPES  = { Access: 0x01, Refresh: 0x02, Service: 0x03 };
 export const SIG_LEN      = 4627;           // ML-DSA-87 signature bytes
 export const VK_LEN       = 2592;           // verifying key bytes
 export const SK_SEED_LEN  = 32;             // signing key seed bytes
+
+// Hybrid suite 0x20. Composite values are plain concatenations with the
+// ML-DSA-87 part first: signingKey = sk_mldsa || sk_slh, and likewise for the
+// verifying key and the signature.
+const MLDSA_SK_LEN = 4896;
+const SLH_SK_LEN   = 128;
+const SLH_SIG_LEN  = 49_856;
+export const HYBRID_SK_LEN  = MLDSA_SK_LEN + SLH_SK_LEN;   // 5024
+export const HYBRID_VK_LEN  = VK_LEN + 64;                 // 2656
+export const HYBRID_SIG_LEN = SIG_LEN + SLH_SIG_LEN;       // 54483
+// Domain separation: FIPS 204/205 context string for both signatures, and the
+// HKDF label for the per-token AEAD key.
+const HYBRID_CTX      = new TextEncoder().encode('sigvault/hybrid/0x20/sig');
+const HYBRID_AEAD_CTX = new TextEncoder().encode('sigvault/hybrid/0x20/aead');
 
 // ─── Key management ──────────────────────────────────────────────────────────
 
@@ -111,6 +130,54 @@ export function generateKeypair() {
     verifyingKey: kp.publicKey,        // 2592B
     encryptKey:   randomBytes(32),     // 32B XChaCha20 key
   };
+}
+
+/**
+ * Generate a Hybrid (suite 0x20) key: independent ML-DSA-87 and
+ * SLH-DSA-SHA2-256f keypairs. A forger must break lattice cryptography AND the
+ * hash function, so a breakthrough against one family is not enough.
+ *
+ * Costs: ~54 KB signatures and roughly a second of CPU per sign in pure JS.
+ * Tokens do not fit in HTTP headers; send them in a request body.
+ */
+export function generateHybridKeypair() {
+  const a = ml_dsa87.keygen();
+  const b = slh_dsa_sha2_256f.keygen();
+  return {
+    signingKey:   concat(a.secretKey, b.secretKey),
+    verifyingKey: concat(a.publicKey, b.publicKey),
+    encryptKey:   randomBytes(32),
+  };
+}
+
+/**
+ * The suite a verifying key is bound to. The key, never the token, decides
+ * which algorithms are required, so a token cannot ask for a weaker check.
+ */
+export function suiteForVerifyingKey(verifyingKey) {
+  if (verifyingKey?.length === VK_LEN)        return SUITE_IDS.Dilithium5;
+  if (verifyingKey?.length === HYBRID_VK_LEN) return SUITE_IDS.Hybrid;
+  throw new Error('INVALID_VERIFYING_KEY: unexpected length');
+}
+
+function suiteForSigningKey(signingKey) {
+  return signingKey.length === HYBRID_SK_LEN ? SUITE_IDS.Hybrid : SUITE_IDS.Dilithium5;
+}
+
+function hybridSign(msg, sk) {
+  const opts = { context: HYBRID_CTX };
+  return concat(
+    ml_dsa87.sign(msg, sk.subarray(0, MLDSA_SK_LEN), opts),
+    slh_dsa_sha2_256f.sign(msg, sk.subarray(MLDSA_SK_LEN), opts),
+  );
+}
+
+function hybridVerify(sig, msg, vk) {
+  if (sig.length !== HYBRID_SIG_LEN || vk.length !== HYBRID_VK_LEN) return false;
+  const opts = { context: HYBRID_CTX };
+  // ML-DSA first: it is ~10x cheaper, so junk is dropped early. Both required.
+  return ml_dsa87.verify(sig.subarray(0, SIG_LEN), msg, vk.subarray(0, VK_LEN), opts)
+      && slh_dsa_sha2_256f.verify(sig.subarray(SIG_LEN), msg, vk.subarray(VK_LEN), opts);
 }
 
 // ─── Entropy certification (KOLMOGOROV) ──────────────────────────────────────
@@ -181,8 +248,19 @@ export class MutationChain {
   }
 }
 
-// ─── Payload encryption (XChaCha20-Poly1305) ─────────────────────────────────
+// ─── Payload encryption ──────────────────────────────────────────────────────
 
+// Hybrid suite: a fresh key and 192-bit nonce per token via HKDF-SHA3-512, with
+// the header and counter authenticated as AAD.
+function hybridCipher(encryptKey, header, plLen) {
+  const okm = hkdf(sha3_512, encryptKey, header.nonce, HYBRID_AEAD_CTX, 56);
+  const prefix = serializeToken(header, new Uint8Array(0), new Uint8Array(0));
+  new DataView(prefix.buffer).setUint32(84, plLen, false);
+  return xchacha20poly1305(okm.subarray(0, 32), okm.subarray(32), prefix);
+}
+
+// Suite 0x05: ChaCha20-Poly1305 (12-byte nonce). Frozen: changing it would
+// invalidate every token already issued.
 function encryptPayload(plaintext, encryptKey, tokenNonce) {
   const digest = sha3_256(tokenNonce);
   const nonce  = digest.slice(0, 12);      // 12-byte ChaCha nonce from SHA3 digest
@@ -339,7 +417,7 @@ function signedBytes(header, encPayload) {
  * @param {MutationChain} params.chain          — Mutation chain (mutated in place)
  * @param {object}     params.claims            — plain JS object of claim values
  * @param {number}     [params.ttl=3600]        — TTL in seconds
- * @param {number}     [params.suite]           — SUITE_IDS value
+ * @param {number}     [params.suite]           — defaults to the suite the signing key belongs to
  * @param {number}     [params.tokenType]       — TOKEN_TYPES value
  * @param {Uint8Array} [params.deviceFp]        — 32-byte device fingerprint
  * @param {'auto'|true|false} [params.compress] — see compression note above
@@ -348,7 +426,7 @@ function signedBytes(header, encPayload) {
 export function issueToken({
   signingKeySeed, signingKey, encryptKey, chain, claims,
   ttl = 3600,
-  suite = SUITE_IDS.Dilithium5,
+  suite,
   tokenType = TOKEN_TYPES.Access,
   deviceFp = null,
 }) {
@@ -362,6 +440,14 @@ export function issueToken({
   signingKeySeed = signingKeySeed ?? signingKey;
   if (!signingKeySeed) {
     throw new Error('MISSING_SIGNING_KEY: `signingKeySeed` (or alias `signingKey`) required.');
+  }
+  // The key fixes the algorithm. Refuse any other label, so a token can never
+  // claim a stronger suite than the one that actually signed it.
+  const keySuite = suiteForSigningKey(signingKeySeed);
+  suite = suite ?? keySuite;
+  if (suite !== keySuite) {
+    throw new Error(`UNSUPPORTED_SUITE: 0x${Number(suite).toString(16).padStart(2, '0')} `
+                  + 'is not implemented or does not match this signing key');
   }
   // 1. Timestamp in microseconds.
   const issuedAt = BigInt(Date.now()) * 1000n;
@@ -403,15 +489,18 @@ export function issueToken({
       ? concat(new Uint8Array([PAYLOAD_DEFLATE]), new Uint8Array(deflated))
       : concat(new Uint8Array([PAYLOAD_RAW]),     rawClaims);
   }
-  const encPayload = encryptPayload(plaintext, encryptKey, nonce);
-
-  // 6. Build header.
   const header = { suite, tokenType, issuedAt, ttl, nonce, deviceFp: fp, mutationCtr };
+  const hybrid = suite === SUITE_IDS.Hybrid;
+
+  // 6. Encrypt.
+  const encPayload = hybrid
+    ? hybridCipher(encryptKey, header, plaintext.length + 16).encrypt(plaintext)
+    : encryptPayload(plaintext, encryptKey, nonce);
 
   // 7. Sign everything except the signature field.
   //    noble API: sign(msg, secretKey)
   const msgBuf = signedBytes(header, encPayload);
-  const sig    = ml_dsa87.sign(msgBuf, signingKeySeed);
+  const sig    = hybrid ? hybridSign(msgBuf, signingKeySeed) : ml_dsa87.sign(msgBuf, signingKeySeed);
 
   // 8. Serialize.
   const tokenBytes = serializeToken(header, encPayload, sig);
@@ -469,7 +558,7 @@ export function issueTokenAt(params) {
  *
  * @param {object} params
  * @param {Uint8Array|string} params.token    — raw bytes or hex string
- * @param {Uint8Array}  params.verifyingKey   — 2592-byte ML-DSA-87 public key
+ * @param {Uint8Array}  params.verifyingKey   — 2592-byte ML-DSA-87 or 2656-byte Hybrid public key
  * @param {Uint8Array}  params.encryptKey     — 32-byte XChaCha20 key
  * @param {MutationChain} params.chain        — chain to check replay against
  * @returns {{ claims, issuedAt, ttl, mutationCtr }}
@@ -477,6 +566,11 @@ export function issueTokenAt(params) {
 export function verifyToken({ token, verifyingKey, encryptKey, chain }) {
   const data = typeof token === 'string' ? fromHex(token) : token;
   const { header, encPayload, signature } = deserializeToken(data);
+
+  // Layer 1b — the token must use exactly the suite our key requires.
+  const suite = suiteForVerifyingKey(verifyingKey);
+  if (header.suite !== suite) throw new Error('SUITE_MISMATCH');
+  const hybrid = suite === SUITE_IDS.Hybrid;
 
   // Layer 2 — entropy on nonce.
   certifyEntropy(header.nonce);
@@ -490,11 +584,15 @@ export function verifyToken({ token, verifyingKey, encryptKey, chain }) {
   // Layer 4 — signature.
   //    noble API: verify(sig, msg, publicKey)
   const msgBuf = signedBytes(header, encPayload);
-  const valid  = ml_dsa87.verify(signature, msgBuf, verifyingKey);
+  const valid  = hybrid
+    ? hybridVerify(signature, msgBuf, verifyingKey)
+    : ml_dsa87.verify(signature, msgBuf, verifyingKey);
   if (!valid) throw new Error('SIGNATURE_INVALID');
 
   // Layer 5 — decrypt payload.
-  const plaintext = decryptPayload(encPayload, encryptKey, header.nonce);
+  const plaintext = hybrid
+    ? hybridCipher(encryptKey, header, encPayload.length).decrypt(encPayload)
+    : decryptPayload(encPayload, encryptKey, header.nonce);
 
   // Layer 6 — replay detection. Token counter MUST be strictly above
   // the chain's current high-water mark; on success we advance the chain
@@ -565,22 +663,21 @@ function concat(...arrs) {
 }
 
 // ─── Public AEAD primitives (since v4.3.x) ───────────────────────────────────
-// Some consumers want XChaCha20-Poly1305 directly, without going through
+// Some consumers want ChaCha20-Poly1305 directly, without going through
 // the full Sigvault token format — for instance, sealing arbitrary
 // configuration blobs at rest under the same key the server already
 // holds. We surface the primitive with the same nonce convention used
 // internally (32-byte token nonce → SHA3-256 derives the 12-byte
-// XChaCha nonce) so anything written here can later be unsealed via a
+// ChaCha nonce) so anything written here can later be unsealed via a
 // hand-rolled equivalent and vice versa.
 
 /**
- * AEAD-encrypt arbitrary bytes under an XChaCha20-Poly1305 key.
+ * AEAD-encrypt arbitrary bytes with ChaCha20-Poly1305 (96-bit derived nonce).
  *
  * @param {Uint8Array} plaintext
  * @param {Uint8Array} key       — 32-byte symmetric key
- * @param {Uint8Array} nonce     — 32-byte nonce (first 12 used; the trailing
- *                                  20 are reserved so the same token-nonce
- *                                  shape composes naturally)
+ * @param {Uint8Array} nonce     — 32-byte random nonce, never reused with a key
+ *                                  (the cipher nonce is SHA3-256(nonce)[0..12])
  * @param {Uint8Array} [aad]     — optional additional authenticated data
  * @returns {Uint8Array}         — `ciphertext || 16-byte tag`
  */

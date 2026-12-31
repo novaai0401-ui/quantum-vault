@@ -191,6 +191,32 @@ bridge; the REST clients cover the common service pattern.
 
 **Fix.** Community local-crypto ports welcome; no first-party ETA.
 
+### L16 — JavaScript and Rust suite-0x05 payloads do not interoperate
+
+**What.** The JS SDK encrypts with ChaCha20-Poly1305 (96-bit nonce);
+qv-core uses XChaCha20-Poly1305 (192-bit nonce) and omits the payload
+marker byte, so neither can decrypt the other's claims. With random 96-bit nonces, keep a JS encryption key under about
+2^32 tokens.
+
+**Workaround.** Issue and verify with the same implementation. The Hybrid
+suite uses a per-token key and 192-bit nonce, so the token limit does not
+apply to it.
+
+**Fix.** Needs a new wire version, since changing `0x05` would
+invalidate every issued token.
+
+### L17 — Server verify endpoints do not stop replays
+
+**What.** `/v3/token/verify`, `verify-auto` and `batch-verify` check
+signature, expiry and revocation, but keep no record of tokens already
+seen. The same valid token verifies repeatedly until it expires.
+
+**Workaround.** Use short TTLs, or `verifyTokenWithStore` in the SDK, which
+does enforce one-time use, or track `mutationCtr` in the caller.
+
+**Fix.** Needs a decision: strict one-time use would break callers that
+present the same access token on several requests.
+
 ## The philosophy
 
 Three rules about limitations:

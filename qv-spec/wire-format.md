@@ -21,9 +21,9 @@ offset (B)  size (B)  field
   20          32      nonce          CSPRNG, KOLMOGOROV-certified
   52          32      deviceFp       SHA3-256 fingerprint or operator-supplied
   84           4      plLen          length of encPayload, big-endian
-  88        plLen     encPayload     XChaCha20-Poly1305(claims)
+  88        plLen     encPayload     AEAD(claims), cipher set by suite
   88+plLen     8      mutationCtr    big-endian u64 chain counter
-  96+plLen   sigLen   signature      ML-DSA-87, Falcon-512, or Falcon-1024
+  96+plLen   sigLen   signature      ML-DSA-87, Hybrid, Falcon-512, or Falcon-1024
 ```
 
 `sigLen` is determined by `suite`:
@@ -35,8 +35,31 @@ offset (B)  size (B)  field
 | `0x03`     | Dilithium2 (ML-DSA-44) | 2420 | 2 |
 | `0x10`     | Falcon-512  | ~666 | 1 |
 | `0x11`     | Falcon-1024 | ~1280 | 5 |
-| `0x09`     | Dual-sign   | reserved | — |
-| `0xFF`     | Triple-sign | reserved | — |
+| `0x20`     | Hybrid (ML-DSA-87 + SLH-DSA-SHA2-256f) | 54483 | 5 |
+| `0x09`     | Dual-sign   | reserved, MUST be rejected | — |
+| `0xFF`     | Triple-sign | reserved, MUST be rejected | — |
+
+A verifying key is bound to one suite. Verifiers MUST take the required suite
+from the key and reject a token whose suite byte differs. The token never
+chooses the algorithm.
+
+### Hybrid suite (0x20)
+
+```
+signingKey   = mldsa87_sk (4896) || slhdsa_sk (128)
+verifyingKey = mldsa87_vk (2592) || slhdsa_vk (64)
+signature    = mldsa87_sig (4627) || slhdsa_sig (49856)
+```
+
+Both signatures cover `signed_bytes` with the FIPS 204/205 context string
+`sigvault/hybrid/0x20/sig`. A token is valid only if BOTH verify.
+
+```
+okm        = HKDF-SHA3-512(ikm: encryptKey, salt: token.nonce,
+                           info: "sigvault/hybrid/0x20/aead", len: 56)
+encPayload = XChaCha20Poly1305(key: okm[0:32], nonce: okm[32:56],
+                               ad: token[0:88] || mutationCtr, pt: claim_blob)
+```
 
 Token-type registry:
 
@@ -65,20 +88,21 @@ ciphertext, or the mutation counter invalidates the signature.
 
 ## Encrypted payload
 
-`encPayload` is the AEAD ciphertext of the claims, with the nonce
-field as the AEAD nonce and an empty AAD.
+For suite `0x05`, `encPayload` is the AEAD ciphertext of the claims with an
+empty AAD. This is what the JavaScript SDK and qv-server produce:
 
 ```
-encPayload = XChaCha20Poly1305(
+encPayload = ChaCha20Poly1305(
     key:   encryptKey                  (32 bytes, per-key)
-    nonce: token.nonce                 (32 bytes — the first 24 are
-                                        the cipher nonce; the trailing
-                                        8 are unused-by-spec but
-                                        included in the signature)
+    nonce: SHA3-256(token.nonce)[0:12]
     ad:    ""                          (no additional authenticated data)
     pt:    claim_blob
 )
 ```
+
+> **Known divergence.** `qv-core` (Rust) uses XChaCha20-Poly1305 with
+> `SHA3-256(token.nonce)[0:24]` and no marker byte, so 0x05 tokens do not
+> cross between the Rust and JavaScript implementations. See limitation L16.
 
 `claim_blob` is one of:
 
