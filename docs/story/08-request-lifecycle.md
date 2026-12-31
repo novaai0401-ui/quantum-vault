@@ -126,7 +126,7 @@ If the bucket is empty, respond `429 Too Many Requests` with
 ### 10. CIDR allowlist (`cidr.mjs`)
 
 If `QV_ADMIN_ALLOW_CIDRS` is set, extract the client IP (from
-`X-Forwarded-For` last hop, falling back to `socket.remoteAddress`)
+`socket.remoteAddress`, or `X-Forwarded-For` from a trusted proxy)
 and check against the list. On miss, respond `403 IP_NOT_ALLOWED`
 and emit `auth.deny` + `qv_auth_denies_total{reason="cidr_denied"}`.
 
@@ -144,7 +144,7 @@ success, the handler runs.
 ### 12. Handler execution
 
 For `/v3/token/issue`:
-1. Read body with `readJsonBounded` (64 KiB cap). On exceed: 413.
+1. Read body with `readJsonBounded` (128 KiB cap). On exceed: 413.
 2. Validate claims shape via `validateClaims()`. On violation: 400 + stable code.
 3. Look up the key in `keystore` Map and the chain state in `chains` Map.
 4. Call `issueToken()`:

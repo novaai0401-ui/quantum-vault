@@ -19,13 +19,15 @@
  *   QV_RATE_LIMIT_DISABLED=true   — complete bypass for trusted meshes.
  *
  * Body-size cap (applied BEFORE JSON parsing):
- *   QV_MAX_BODY_BYTES      (default 65536 = 64 KiB)
+ *   QV_MAX_BODY_BYTES      (default 131072 = 128 KiB; one hex hybrid token is ~110 KB)
  *   QV_MAX_CLAIMS_BYTES    (default 16384 = 16 KiB, enforced at issue time)
  *
  * Memory: bounded. Periodic sweep drops IP entries idle > 5 minutes. A hard
  * cap QV_RATE_MAX_IPS (default 100_000) refuses new IPs once hit — this is
  * DoS-resistant even against spoofed-IP floods on upstream hops.
  */
+
+import { loadCidrList, matchesAny } from './cidr.mjs';
 
 const CATEGORIES = ['public', 'verify', 'admin', 'authFail'];
 
@@ -50,7 +52,7 @@ export const PER_KEY_DEFAULTS = {
 };
 
 export const BODY_DEFAULTS = {
-  maxBodyBytes:   64 * 1024,
+  maxBodyBytes:   128 * 1024,
   maxClaimsBytes: 16 * 1024,
   maxIps:         100_000,
   idleSweepSec:   300,
@@ -128,23 +130,36 @@ export function loadRateLimitConfig(env = process.env) {
 
 // ─── Client IP extraction ───────────────────────────────────────────────────
 /**
- * Right-most X-Forwarded-For entry is the nearest proxy — left-most is the
- * original client, which the client could spoof. For rate-limiting purposes
- * the LAST hop (closest to us) is the most honest. When no XFF header,
- * fall back to socket remoteAddress.
- *
- * Note: in multi-proxy setups, operators must configure their outermost
- * trusted proxy to clear/rewrite XFF so we see only hops we trust. This is
- * documented in docs/deployment.md (TODO).
+ * Load QV_TRUSTED_PROXY_CIDRS: the proxies allowed to report a client IP.
+ *   unset or "none" → X-Forwarded-For is always ignored.
+ *   list            → trusted only when the connecting peer is in the list.
  */
-export function extractClientIp(req) {
-  const xff = req?.headers?.['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.length > 0) {
-    const parts = xff.split(',').map(s => s.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
-  }
-  const sock = req?.socket?.remoteAddress;
-  return sock || 'unknown';
+export function loadTrustedProxies(env = process.env) {
+  const raw = (env.QV_TRUSTED_PROXY_CIDRS ?? '').trim();
+  return raw.toLowerCase() === 'none' ? [] : loadCidrList(raw);
+}
+const TRUSTED_PROXIES = loadTrustedProxies();
+
+/** True when the operator has not said whether there is a proxy in front. */
+export const PROXIES_UNDECLARED = !process.env.QV_TRUSTED_PROXY_CIDRS?.trim();
+
+/**
+ * Client IP for rate limits, the CIDR allowlist and audit. Walks
+ * X-Forwarded-For from the right (nearest hop), skipping trusted proxies: hops
+ * further left are supplied by the client and cannot be believed.
+ */
+export function extractClientIp(req, trusted = TRUSTED_PROXIES) {
+  const peer = req?.socket?.remoteAddress || 'unknown';
+  const xff  = req?.headers?.['x-forwarded-for'];
+  const hops = typeof xff === 'string' ? xff.split(',').map(s => s.trim()).filter(Boolean) : [];
+  if (hops.length === 0) return peer;
+
+  // Dual-stack sockets report IPv4 peers as ::ffff:a.b.c.d.
+  const isTrusted = (ip) => trusted.length > 0
+    && matchesAny(ip.replace(/^::ffff:(?=\d+\.)/i, ''), trusted);
+  let ip = peer;
+  while (hops.length > 0 && isTrusted(ip)) ip = hops.pop();
+  return ip;
 }
 
 // ─── Token bucket ───────────────────────────────────────────────────────────

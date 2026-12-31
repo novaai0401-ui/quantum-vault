@@ -35,6 +35,18 @@ QV_AUDIT_ROTATE_KEEP=10
 
 # 8. Let Kubernetes kill the pod cleanly.
 QV_SHUTDOWN_TIMEOUT_MS=30000
+
+# Optional: worker threads for signing hybrid-suite tokens. Default 2, started
+# on first use. Up to 8 requests per worker queue; beyond that, issue
+# returns 503 POOL_OVERLOADED.
+# QV_SIGN_WORKERS=2
+
+# Required behind a reverse proxy: the proxies allowed to report a client IP.
+# Unset or "none" ignores X-Forwarded-For, so all callers share the proxy's IP.
+QV_TRUSTED_PROXY_CIDRS="10.0.0.0/8"
+# Plaintext keystore entries are refused by default. To upgrade a pre-v4.0
+# keystore, start once with this set to false, then remove it.
+# QV_REQUIRE_SEALED_KEYSTORE=false
 ```
 
 If one of these isn't set for you, you haven't operated qv-server yet.

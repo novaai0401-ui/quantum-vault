@@ -42,7 +42,7 @@ the contract.
 | `CLAIMS_BAD_TYPE`        | 400 | Function/Symbol/etc. in claims. |
 | `CLAIMS_TOO_MANY_NODES`  | 400 | Total tree nodes exceeded `QV_CLAIMS_MAX_NODES`. |
 | `INVALID_JSON`           | 400 | Body is not valid JSON. |
-| `INVALID_SUITE`          | 400 | `suite` not in `/v3/spec.suites`. |
+| `INVALID_SUITE`          | 400 | `suite` is unknown, or is not the suite the key was created with. |
 
 ## Keys
 
@@ -57,6 +57,7 @@ the contract.
 | Code | HTTP | Meaning |
 |------|-----:|---------|
 | `INVALID_TOKEN`           | 422 | Cryptographic verification failed (sig / AEAD / magic / version). |
+| `SUITE_MISMATCH`          | 401 | Token's suite byte is not the one its key requires (includes reserved suites). |
 | `MUTATION_CTR_STALE`      | 422 | Token counter ≤ chain counter — replay or read-replica lag. |
 | `KOLMOGOROV_FAIL`         | 422 | Nonce entropy floor (0.85) not met. |
 | `TOKEN_EXPIRED`           | 410 | `issuedAt + ttl < now`. |

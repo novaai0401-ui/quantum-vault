@@ -118,7 +118,7 @@ function parseMasterHex(hex, label) {
 
 // ─── the rotation ────────────────────────────────────────────────────────────
 
-export function rotateMaster({ dataDir, oldMaster, newMaster, dryRun, log }) {
+export function rotateMaster({ dataDir, oldMaster, newMaster, dryRun, log, allowPlaintext = false }) {
   log = log || (() => {});
   const ksPath = join(dataDir, 'keystore.json');
   const mkPath = join(dataDir, 'master.key');
@@ -137,6 +137,11 @@ export function rotateMaster({ dataDir, oldMaster, newMaster, dryRun, log }) {
   const opened = new Map();
   for (const [keyId, v] of entries) {
     if (!v.sealed) {
+      // Sealing an unexpected plaintext key would launder a planted one.
+      if (!allowPlaintext) {
+        throw new Error(`KEYSTORE_NOT_SEALED: ${keyId} is stored in plaintext. Set `
+          + 'QV_REQUIRE_SEALED_KEYSTORE=false only if this is a pre-v4.0 keystore you trust.');
+      }
       // Pre-seal legacy entry. We can re-seal it under the new master
       // directly without an open step — the plaintext IS in the file.
       // This makes the rotation also a one-shot migration to sealed.
@@ -221,6 +226,7 @@ function main() {
 
   const r = rotateMaster({
     dataDir, oldMaster, newMaster, dryRun,
+    allowPlaintext: process.env.QV_REQUIRE_SEALED_KEYSTORE === 'false',
     log: (s) => process.stdout.write(`  ${s}\n`),
   });
 

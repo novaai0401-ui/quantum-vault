@@ -57,7 +57,7 @@ app.get('/v3/spec', (_req, res) => {
     symmetric: 'XChaCha20-Poly1305 (AEAD)',
     hash:      'SHA3-256 (NIST FIPS 202)',
     tokenMagic: '0x51564C54 ("QVLT")',
-    suites: { '0x05': 'Dilithium5', '0x09': 'Dual', '0xFF': 'Triple' },
+    suites: { '0x05': 'Dilithium5' },
     tokenTypes: { '0x01': 'Access', '0x02': 'Refresh', '0x03': 'Service' },
     wire: {
       magic:       '4 bytes',
@@ -136,7 +136,7 @@ app.post('/v3/token/issue', (req, res) => {
   const entry = keystore.get(keyId);
   if (!entry) return apiError(res, 404, 'KEY_NOT_FOUND', `keyId ${keyId} not found`);
 
-  const suiteId = { dilithium5: SUITE_IDS.Dilithium5, dual: SUITE_IDS.Dual, triple: SUITE_IDS.Triple }[suite];
+  const suiteId = { dilithium5: SUITE_IDS.Dilithium5 }[suite];
   if (suiteId === undefined) return apiError(res, 400, 'INVALID_SUITE', `unknown suite: ${suite}`);
 
   const typeId = { access: TOKEN_TYPES.Access, refresh: TOKEN_TYPES.Refresh, service: TOKEN_TYPES.Service }[tokenType];

@@ -107,8 +107,11 @@ test('GET /.well-known/sigvault-keys.json lists active keys, drops revoked', asy
     assert.equal(after.count, 1);
     assert.equal(after.keys[0].keyId, k2);
   } finally {
-    child.kill('SIGKILL');
-    await new Promise(r => child.once('exit', r));
+    // A server that already died would never emit 'exit' again and hide the real error.
+    if (child.exitCode === null) {
+      child.kill('SIGKILL');
+      await new Promise(r => child.once('exit', r));
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });

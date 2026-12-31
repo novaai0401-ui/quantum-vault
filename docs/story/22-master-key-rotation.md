@@ -71,7 +71,8 @@ ls /var/lib/sigvault/*.bak.*
   the new keystore won't open under the old master and aborts; the
   recovery is to swap `master.key` from its `.bak` and re-run, or to
   manually replace `master.key` with the new hex.
-- Legacy plaintext entries (pre-v4.0β) are migrated to sealed in the
+- Legacy plaintext entries (pre-v4.0β) are refused unless
+  `QV_REQUIRE_SEALED_KEYSTORE=false`; then they are migrated to sealed in the
   same operation.
 
 ## What the tool will NOT do

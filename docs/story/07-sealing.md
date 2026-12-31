@@ -90,10 +90,9 @@ don't, because:
 - AAD binding provides the "different keys for different purposes"
   property without HKDF.
 
-We *do* use HKDF inside the token construction for deriving the
-AEAD key per issue (so the same encryption key isn't literally
-reused across tokens for the same identity); that's a property of
-the wire format, not the at-rest layer.
+The Hybrid suite (`0x20`) *does* use HKDF inside the token, to derive a
+fresh AEAD key per issue. Suite `0x05` uses the per-key encryption key
+directly with a fresh nonce.
 
 ## Performance
 

@@ -144,7 +144,7 @@ test('rotateMaster: missing keystore.json fails loud', () => {
   rmSync(d, { recursive: true, force: true });
 });
 
-test('rotateMaster: legacy plaintext entries are migrated to sealed', () => {
+test('rotateMaster: plaintext entries are refused by default, sealed when allowed', () => {
   const d = tdir();
   const oldM = randomBytes(32);
   const newM = randomBytes(32);
@@ -163,7 +163,9 @@ test('rotateMaster: legacy plaintext entries are migrated to sealed', () => {
   writeFileSync(join(d, 'keystore.json'), JSON.stringify(ks, null, 2));
   writeFileSync(join(d, 'master.key'), oldM);
 
-  rotateMaster({ dataDir: d, oldMaster: oldM, newMaster: newM, dryRun: false });
+  const opts = { dataDir: d, oldMaster: oldM, newMaster: newM, dryRun: false };
+  assert.throws(() => rotateMaster(opts), /KEYSTORE_NOT_SEALED/);
+  rotateMaster({ ...opts, allowPlaintext: true });
   const after = JSON.parse(readFileSync(join(d, 'keystore.json'), 'utf8'));
   assert.equal(after['legacy-key'].sealed, true);
   const skBack = openWith(newM, 'legacy-key:sk', after['legacy-key'].sk_sealed);

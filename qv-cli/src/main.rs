@@ -42,7 +42,7 @@ enum Command {
         /// Token TTL in seconds.
         #[arg(long, default_value_t = 3600)]
         ttl: u32,
-        /// Suite: dilithium5, dual, triple.
+        /// Suite: dilithium5.
         #[arg(long, default_value = "dilithium5")]
         suite: String,
         /// Token type: access, refresh, service.
@@ -472,9 +472,7 @@ fn cmd_inspect(token_arg: String) -> anyhow::Result<()> {
 fn parse_suite(s: &str) -> anyhow::Result<SuiteId> {
     match s {
         "dilithium5" | "0x05" => Ok(SuiteId::Dilithium5),
-        "dual"       | "0x09" => Ok(SuiteId::Dual),
-        "triple"     | "0xff" => Ok(SuiteId::Triple),
-        _ => Err(anyhow::anyhow!("unknown suite: {s} (use dilithium5, dual, triple)")),
+        _ => Err(anyhow::anyhow!("unknown suite: {s} (use dilithium5)")),
     }
 }
 

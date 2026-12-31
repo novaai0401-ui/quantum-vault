@@ -75,7 +75,7 @@ paths:
   /v3/keygen:
     post:
       tags: [keys]
-      summary: Provision a new ML-DSA-87 key (admin)
+      summary: Provision a new signing key (admin)
       security: [{ adminBearer: [] }]
       requestBody:
         required: true
@@ -85,6 +85,7 @@ paths:
               type: object
               properties:
                 label: { type: string, maxLength: 256 }
+                suite: { type: string, enum: [dilithium5, hybrid], default: dilithium5 }
       responses:
         '201':
           description: created
@@ -488,9 +489,9 @@ paths:
                       properties:
                         keyId:       { type: string, format: uuid }
                         fingerprint: { type: string, description: 32-hex SHA3-256[:16] of the VK }
-                        vkB64u:      { type: string, description: base64url ML-DSA-87 verifying key }
-                        algorithm:   { type: string, enum: [ML-DSA-87] }
-                        suite:       { type: string, enum: [dilithium5] }
+                        vkB64u:      { type: string, description: base64url verifying key }
+                        algorithm:   { type: string, enum: [ML-DSA-87, ML-DSA-87+SLH-DSA-SHA2-256f] }
+                        suite:       { type: string, enum: [dilithium5, hybrid] }
                         createdAt:   { type: integer, description: unix ms }
                   count: { type: integer }
 
@@ -545,9 +546,9 @@ components:
         keyId:           { type: string, format: uuid }
         label:           { type: string }
         createdAt:       { type: integer }
-        algorithm:       { type: string, enum: [ML-DSA-87] }
+        algorithm:       { type: string, enum: [ML-DSA-87, ML-DSA-87+SLH-DSA-SHA2-256f] }
         revoked:         { type: boolean }
-        verifyingKeyB64: { type: string, description: 'base64url, 2592 bytes raw' }
+        verifyingKeyB64: { type: string, description: 'base64url, 2592 bytes raw (2656 for hybrid keys)' }
 
     IssueReq:
       type: object
@@ -556,7 +557,7 @@ components:
         keyId:     { type: string, format: uuid }
         claims:    { type: object, description: 'arbitrary JSON, ≤16 KiB; bounded shape (Chapter 13)' }
         ttl:       { type: integer, default: 3600, minimum: 1, maximum: 31536000 }
-        suite:     { type: string, enum: [dilithium5], default: dilithium5 }
+        suite:     { type: string, enum: [dilithium5, hybrid], description: 'defaults to, and must match, the suite the key was created with' }
         tokenType: { type: string, enum: [access, refresh, service], default: access }
 
     IssueResp:

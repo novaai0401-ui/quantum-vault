@@ -28,6 +28,9 @@ pub fn verify_token(
     encrypt_key:  &[u8; 32],
     chain:        &MutationChain,
 ) -> QVResult<VerifyOutput> {
+    if raw.header.suite != crate::crypto::SuiteId::Dilithium5 {
+        return Err(QVError::UnknownSuite(raw.header.suite.as_byte()));
+    }
 
     // Layer 2 — entropy.
     certify_entropy(&raw.header.nonce)?;

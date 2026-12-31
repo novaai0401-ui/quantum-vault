@@ -39,6 +39,11 @@ const REPO = resolve(HERE, '..');
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BYTES  = 16 * 1024 * 1024;   // 16 MiB cap on stdout/stderr
 
+// qv-cli needs none of our configuration, so never hand it the master key,
+// admin token or database URL.
+const CHILD_ENV = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('QV_')));
+
 const BIN_EXTS = process.platform === 'win32' ? ['.exe', ''] : [''];
 
 /**
@@ -62,7 +67,7 @@ function findQvCli() {
   // PATH lookup. On win32 spawnSync respects PATHEXT.
   for (const ext of BIN_EXTS) {
     try {
-      const r = spawnSync('qv' + ext, ['--version'], { stdio: 'ignore' });
+      const r = spawnSync('qv' + ext, ['--version'], { stdio: 'ignore', env: CHILD_ENV });
       if (r.status === 0) { cachedBin = 'qv' + ext; return cachedBin; }
     } catch {}
   }
@@ -90,6 +95,7 @@ export function probeFalconCli() {
   const r = spawnSync(bin, ['falcon-keygen', '--help'], {
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 5000,
+    env: CHILD_ENV,
   });
   const out = (r.stdout || '').toString() + (r.stderr || '').toString();
   const falconBuilt = r.status === 0 || out.includes('falcon');
@@ -129,6 +135,7 @@ function runChild(args, { stdin = null, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes
     const child = spawn(probe.path, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      env: CHILD_ENV,
     });
     let outLen = 0, errLen = 0;
     const outChunks = [], errChunks = [];

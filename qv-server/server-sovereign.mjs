@@ -31,14 +31,15 @@ import { loadMasterKey }                      from './master-key.mjs';
 import { acquireWriterLock }                  from './writer-lock.mjs';
 
 import {
-  generateKeypair, issueToken, verifyToken, inspectToken,
+  generateKeypair, generateHybridKeypair, suiteForVerifyingKey,
+  issueToken, verifyToken, inspectToken,
   MutationChain, SUITE_IDS, TOKEN_TYPES
 } from '../qv-sdk/src/index.mjs';
 
 import { loadAdminConfig, requireAdmin }       from './auth.mjs';
 import {
   loadRateLimitConfig, createLimiter, rateLimit,
-  readJsonBounded, extractClientIp,
+  readJsonBounded, extractClientIp, PROXIES_UNDECLARED,
 } from './ratelimit.mjs';
 import {
   loadSecurityConfig, applySecurityHeaders,
@@ -198,6 +199,15 @@ const CIDR_CFG = loadCidrConfig();
 if (CIDR_CFG.admin.length > 0) {
   console.log(`✔ Admin CIDR allowlist: ${CIDR_CFG.admin.length} range(s)`);
 }
+// Behind an undeclared proxy every caller shares the proxy's IP, so rate limits
+// and the allowlist act on the proxy. Say so once instead of failing silently.
+let proxyWarned = !PROXIES_UNDECLARED;
+function warnUndeclaredProxy(req) {
+  if (proxyWarned || !req.headers['x-forwarded-for']) return;
+  proxyWarned = true;
+  console.warn(`⚠  Ignoring X-Forwarded-For from ${req.socket.remoteAddress}. If that is your reverse `
+    + 'proxy, add it to QV_TRUSTED_PROXY_CIDRS; if you have no proxy, set it to "none".');
+}
 function cidrGate(list, onDeny) {
   return (handler) => (req, res, m) => {
     if (list.length === 0) return handler(req, res, m);
@@ -288,6 +298,66 @@ if (POOL_SIZE > 0) {
   }
 }
 
+// ─── Suites ─────────────────────────────────────────────────────────────────
+// A key is created for one suite and can only ever be used with that suite.
+const SUITES = {
+  dilithium5: { id: SUITE_IDS.Dilithium5, algorithm: 'ML-DSA-87', generate: generateKeypair },
+  hybrid:     { id: SUITE_IDS.Hybrid, algorithm: 'ML-DSA-87+SLH-DSA-SHA2-256f', generate: generateHybridKeypair },
+};
+function suiteNameOf(entry) {
+  const id = suiteForVerifyingKey(entry.verifyingKey);
+  return Object.keys(SUITES).find((name) => SUITES[name].id === id);
+}
+function algorithmOf(entry) { return SUITES[suiteNameOf(entry)].algorithm; }
+
+// Hybrid signing takes about a second of CPU, so it runs on its own small
+// worker pool instead of blocking the event loop. Started on first use.
+const SIGN_WORKERS = Math.max(1, Number(process.env.QV_SIGN_WORKERS) || 2);
+let signPoolReady = null;
+function getSignPool() {
+  if (!signPoolReady) {
+    const pool = new VerifyPool(SIGN_WORKERS, SIGN_WORKERS * 8);
+    signPoolReady = pool.init().then(() => pool);
+    signPoolReady.catch(() => { signPoolReady = null; });
+  }
+  return signPoolReady;
+}
+
+async function issueHybrid(keyId, entry, chain, { claims, ttl, tokenType }) {
+  const pool = await getSignPool();
+  if (pool.queueDepth >= pool.queueMax) throw new Error('POOL_OVERLOADED');
+  // Reserve and persist the counter before signing: concurrent requests get
+  // distinct counters, and a crash can only skip one, never reuse it.
+  chain.advance();
+  const counter = chain.counter;
+  await appendChain(keyId, counter, chain.state);
+  const r = await pool.run({
+    op: 'issue', signingKey: entry.signingKey, encryptKey: entry.encryptKey,
+    counter: counter.toString(), claims, ttl, tokenType,
+  });
+  if (!r.ok) throw new Error(r.error);
+  return { tokenBytes: r.tokenBytes, tokenHex: Buffer.from(r.tokenBytes).toString('hex'), counter };
+}
+
+// Verify against a fresh chain. Hybrid checks cost ~30 ms, so they use the pool.
+async function verifyWithEntry(keyId, entry, tokenBytes) {
+  if (tokenBytes[6] !== suiteForVerifyingKey(entry.verifyingKey)) throw new Error('SUITE_MISMATCH');
+  const chainSeed = entry.encryptKey.slice(0, 32);
+  if (tokenBytes[6] === SUITE_IDS.Hybrid && verifyPool) {
+    const r = await verifyPool.run({
+      keyId, tokenBytes, verifyingKey: entry.verifyingKey,
+      encryptKey: entry.encryptKey, chainSeed, chainCtr: '0',
+    });
+    if (!r.ok) throw new Error(r.error);
+    return r;
+  }
+  return verifyToken({
+    token: tokenBytes, verifyingKey: entry.verifyingKey,
+    encryptKey: entry.encryptKey, chain: MutationChain.fromState(chainSeed, 0n),
+  });
+}
+const isPoolBusy = (e) => e.message === 'POOL_OVERLOADED' || e.message === 'POOL_SHUTDOWN';
+
 // ─── Revocation list ────────────────────────────────────────────────────────
 const revoked = new Set();
 function loadRevoked() {
@@ -327,6 +397,19 @@ function b64ue(u8){ return Buffer.from(u8).toString('base64url'); }
 function b64ud(s) { return new Uint8Array(Buffer.from(s, 'base64url')); }
 function hex2u8(h){ return new Uint8Array(Buffer.from(h, 'hex')); }
 
+// The verifying key sits outside the sealed envelope. Check it against the
+// signing key so that editing keystore.json cannot swap in someone else's.
+// FIPS 204 secret keys carry SHAKE256(pk) at bytes 64..128; an SLH-DSA secret
+// key ends with its own public key.
+function keysMatch(sk, vk) {
+  const tr = createHash('shake256', { outputLength: 64 }).update(vk.subarray(0, 2592)).digest();
+  if (!tr.equals(sk.subarray(64, 128))) return false;
+  return suiteForVerifyingKey(vk) !== SUITE_IDS.Hybrid
+      || Buffer.from(vk.subarray(2592)).equals(sk.subarray(-64));
+}
+
+const REQUIRE_SEALED = process.env.QV_REQUIRE_SEALED_KEYSTORE !== 'false';
+
 async function loadKeystore() {
   await ensureChainStore();
   cleanupStaleTmp(KS_FILE);
@@ -335,7 +418,8 @@ async function loadKeystore() {
   let migrated = 0;
   for (const [keyId, v] of Object.entries(raw)) {
     // v4.0-β format: { sk_sealed, sk_ek_sealed, vk, ek_hash, label, createdAt, sealed: true }
-    // legacy format: { sk, vk, ek, label, createdAt }  → auto-migrate to sealed.
+    // legacy format: { sk, vk, ek, label, createdAt }  → refused unless
+    // QV_REQUIRE_SEALED_KEYSTORE=false, which seals it on load.
     let signingKey, encryptKey;
     if (v.sealed) {
       try {
@@ -346,9 +430,22 @@ async function loadKeystore() {
         continue;
       }
     } else {
+      // Anyone able to write this file could plant a key here without knowing
+      // the master key, so the legacy format is refused by default.
+      if (REQUIRE_SEALED) {
+        throw new Error(`KEYSTORE_NOT_SEALED: keyId=${keyId} is stored in plaintext. `
+          + 'If this is a pre-v4.0 keystore you trust, start once with '
+          + 'QV_REQUIRE_SEALED_KEYSTORE=false to seal it, then remove the setting. '
+          + 'Otherwise treat keystore.json as tampered with.');
+      }
+      console.warn(`⚠  keyId=${keyId} was stored in plaintext; sealing it now. `
+        + 'If you did not expect a legacy key, treat keystore.json as tampered with.');
       signingKey = b64d(v.sk);
       encryptKey = b64d(v.ek);
       migrated++;
+    }
+    if (!keysMatch(signingKey, b64d(v.vk))) {
+      throw new Error(`KEYSTORE_TAMPERED: verifying key does not match signing key for keyId=${keyId}`);
     }
     keystore.set(keyId, {
       signingKey, verifyingKey: b64d(v.vk), encryptKey,
@@ -512,8 +609,7 @@ route('GET', '/v3/ready', publicRL((_req, res) => {
 // No secrets. Safe to expose without bearer.
 route('GET', '/v3/health', publicRL((_req, res) => {
   const draining = !!(shutdownCtl && shutdownCtl.isDraining());
-  const queue = (typeof verifyPool !== 'undefined' && verifyPool && verifyPool.queueDepth)
-    ? verifyPool.queueDepth() : 0;
+  const queue = verifyPool ? verifyPool.queueDepth : 0;
   json(res, 200, {
     ok:         bootReady && !draining,
     status:     bootReady ? (draining ? 'draining' : 'ready') : 'starting',
@@ -538,10 +634,10 @@ route('GET', '/v3/health', publicRL((_req, res) => {
 route('GET', '/v3/spec', publicRL((_req, res) => {
   json(res, 200, {
     name: 'Sigvault', version: '4.0.0-alpha',
-    signature: 'ML-DSA-87 (FIPS 204)', kem: 'ML-KEM-1024 (FIPS 203)',
-    symmetric: 'XChaCha20-Poly1305', hash: 'SHA3-256 (FIPS 202)',
+    signature: 'ML-DSA-87 (FIPS 204); hybrid suite adds SLH-DSA-SHA2-256f (FIPS 205)',
+    symmetric: 'ChaCha20-Poly1305 (0x05), XChaCha20-Poly1305 (0x20)', hash: 'SHA3-256 (FIPS 202)',
     tokenMagic: '0x51564C54',
-    suites:     { '0x05': 'Dilithium5' },
+    suites:     { '0x05': 'Dilithium5', '0x20': 'Hybrid' },
     tokenTypes: { '0x01': 'Access', '0x02': 'Refresh', '0x03': 'Service' },
     sovereign: { npmDeps: 0, runtime: 'Node.js stdlib only', persistent: true },
   });
@@ -550,7 +646,10 @@ route('GET', '/v3/spec', publicRL((_req, res) => {
 route('POST', '/v3/keygen', admin(async (req, res) => {
   const body = await readJson(req).catch(e => ({ _err: e.message, _status: e.status || 400 }));
   if (body._err) return err(res, body._status, body._err, body._err === 'BODY_TOO_LARGE' ? `body exceeds ${RATE_CFG.maxBodyBytes} bytes` : 'invalid JSON');
-  const kp    = generateKeypair();
+  const { suite = 'dilithium5' } = body;
+  if (!Object.hasOwn(SUITES, suite)) return err(res, 400, 'INVALID_SUITE', String(suite));
+  const { algorithm, generate } = SUITES[suite];
+  const kp    = generate();
   const keyId = randomUUID();
   keystore.set(keyId, {
     signingKey: kp.signingKey, verifyingKey: kp.verifyingKey,
@@ -566,21 +665,21 @@ route('POST', '/v3/keygen', admin(async (req, res) => {
   saveKeystore();
   audit.event('keygen', {
     requestId: req.requestId, ip: extractClientIp(req),
-    keyId, label: body.label ?? keyId, algorithm: 'ML-DSA-87',
+    keyId, label: body.label ?? keyId, algorithm,
   });
   json(res, 201, {
     keyId, label: body.label ?? keyId,
     verifyingKeyB64: b64ue(kp.verifyingKey),
     encryptKeyB64:   b64ue(kp.encryptKey),
     signingKeyLen: kp.signingKey.length, verifyingKeyLen: kp.verifyingKey.length,
-    algorithm: 'ML-DSA-87', createdAt: new Date().toISOString(),
+    algorithm, suite, createdAt: new Date().toISOString(),
   });
 }));
 
 route('POST', '/v3/token/issue', admin(async (req, res) => {
   const body = await readJson(req).catch(e => ({ _err: e.message, _status: e.status || 400 }));
   if (body._err) return err(res, body._status, body._err, body._err === 'BODY_TOO_LARGE' ? `body exceeds ${RATE_CFG.maxBodyBytes} bytes` : 'invalid JSON');
-  const { keyId, claims, ttl = 3600, suite = 'dilithium5', tokenType = 'access' } = body;
+  const { keyId, claims, ttl = 3600, tokenType = 'access' } = body;
   if (!keyId)  return err(res, 400, 'MISSING_KEY_ID', 'keyId required');
   if (!claims) return err(res, 400, 'MISSING_CLAIMS', 'claims required');
   // Bound the serialised claims size BEFORE we do any signing work.
@@ -618,28 +717,36 @@ route('POST', '/v3/token/issue', admin(async (req, res) => {
       `keyId ${keyId} exceeded ${kVerdict.limit} rpm; retry in ${kVerdict.resetSec}s`);
   }
 
-  const suiteId = { dilithium5: SUITE_IDS.Dilithium5 }[suite];
+  const keySuite = suiteNameOf(entry);
+  const suite    = body.suite ?? keySuite;
   const typeId  = { access: TOKEN_TYPES.Access, refresh: TOKEN_TYPES.Refresh, service: TOKEN_TYPES.Service }[tokenType];
-  if (suiteId === undefined) return err(res, 400, 'INVALID_SUITE', suite);
+  if (suite !== keySuite) return err(res, 400, 'INVALID_SUITE', `this key only issues suite=${keySuite}`);
   if (typeId  === undefined) return err(res, 400, 'INVALID_TYPE',  tokenType);
 
   const chain = chains.get(keyId);
   try {
-    const { tokenBytes, tokenHex } = issueToken({
-      signingKeySeed: entry.signingKey, encryptKey: entry.encryptKey,
-      chain, claims, ttl, suite: suiteId, tokenType: typeId,
-    });
-    await appendChain(keyId, chain.counter, chain.state);
+    let tokenBytes, tokenHex, counter;
+    if (suite === 'hybrid') {
+      ({ tokenBytes, tokenHex, counter } =
+        await issueHybrid(keyId, entry, chain, { claims, ttl, tokenType: typeId }));
+    } else {
+      ({ tokenBytes, tokenHex } = issueToken({
+        signingKeySeed: entry.signingKey, encryptKey: entry.encryptKey,
+        chain, claims, ttl, tokenType: typeId,
+      }));
+      counter = chain.counter;
+      await appendChain(keyId, counter, chain.state);
+    }
     audit.event('token.issue', {
       requestId: req.requestId, ip: extractClientIp(req),
       keyId, suite, tokenType, ttlSecs: ttl,
-      sizeBytes: tokenBytes.length, mutationCtr: Number(chain.counter),
+      sizeBytes: tokenBytes.length, mutationCtr: Number(counter),
     });
     mTokIssue.inc({ suite, tokenType, result: 'ok' });
     json(res, 200, {
       tokenHex, tokenB64: b64ue(tokenBytes), sizeBytes: tokenBytes.length,
       issuedAt: new Date().toISOString(), ttlSecs: ttl,
-      mutationCtr: Number(chain.counter), suite, tokenType,
+      mutationCtr: Number(counter), suite, tokenType,
     });
   } catch (e) {
     audit.event('token.issue', {
@@ -647,6 +754,10 @@ route('POST', '/v3/token/issue', admin(async (req, res) => {
       keyId, suite, tokenType, reason: e.message,
     });
     mTokIssue.inc({ suite, tokenType, result: 'error' });
+    if (isPoolBusy(e)) {
+      res.setHeader('retry-after', '2');
+      return err(res, 503, 'POOL_OVERLOADED', 'signing workers busy');
+    }
     err(res, 500, 'ISSUE_FAILED', e.message);
   }
 }));
@@ -665,14 +776,11 @@ route('POST', '/v3/token/verify', verifyRL(async (req, res) => {
   try { tokenBytes = /^[0-9a-f]+$/i.test(token) ? hex2u8(token) : b64ud(token); }
   catch { return err(res, 400, 'INVALID_TOKEN', 'hex or base64url'); }
 
-  // Verify against a fresh chain pegged at counter=0, then range-check against
-  // persisted counter — replay-window enforcement happens here.
-  const vchain = MutationChain.fromState(entry.encryptKey.slice(0, 32), 0n);
+  // NOTE: this checks against a fresh chain at counter=0 and keeps no record of
+  // tokens it has seen, so it does NOT stop a valid token being presented twice.
+  // Callers needing one-time use must track mutationCtr themselves.
   try {
-    const out = verifyToken({
-      token: tokenBytes, verifyingKey: entry.verifyingKey,
-      encryptKey: entry.encryptKey, chain: vchain,
-    });
+    const out = await verifyWithEntry(keyId, entry, tokenBytes);
     mTokVerify.inc({ result: 'ok' });
     json(res, 200, {
       valid: true, claims: out.claims,
@@ -680,6 +788,10 @@ route('POST', '/v3/token/verify', verifyRL(async (req, res) => {
       ttlSecs: out.ttl, mutationCtr: Number(out.mutationCtr),
     });
   } catch (e) {
+    if (isPoolBusy(e)) {
+      res.setHeader('retry-after', '1');
+      return err(res, 503, 'POOL_OVERLOADED', 'verify workers busy');
+    }
     mTokVerify.inc({ result: 'invalid' });
     res.writeHead(401, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ valid: false, error: { code: e.message } }));
@@ -707,12 +819,8 @@ route('POST', '/v3/token/verify-auto', verifyRL(async (req, res) => {
   let lastError = 'NO_KEY_MATCHED';
   for (const [keyId, entry] of keystore.entries()) {
     if (revoked.has(keyId)) continue;
-    const vchain = MutationChain.fromState(entry.encryptKey.slice(0, 32), 0n);
     try {
-      const out = verifyToken({
-        token: tokenBytes, verifyingKey: entry.verifyingKey,
-        encryptKey: entry.encryptKey, chain: vchain,
-      });
+      const out = await verifyWithEntry(keyId, entry, tokenBytes);
       mTokVerify.inc({ result: 'ok' });
       return json(res, 200, {
         valid: true,
@@ -723,6 +831,10 @@ route('POST', '/v3/token/verify-auto', verifyRL(async (req, res) => {
         mutationCtr: Number(out.mutationCtr),
       });
     } catch (e) {
+      if (isPoolBusy(e)) {
+        res.setHeader('retry-after', '1');
+        return err(res, 503, 'POOL_OVERLOADED', 'verify workers busy');
+      }
       lastError = e.message;
       // continue to next key
     }
@@ -947,7 +1059,7 @@ route('GET', '/v3/keys', publicRL((_req, res) => {
   for (const [keyId, v] of keystore.entries()) {
     list.push({
       keyId, label: v.label, createdAt: v.createdAt,
-      algorithm: 'ML-DSA-87', revoked: revoked.has(keyId),
+      algorithm: algorithmOf(v), revoked: revoked.has(keyId),
       verifyingKeyB64: b64ue(v.verifyingKey),
     });
   }
@@ -968,8 +1080,8 @@ route('GET', '/.well-known/sigvault-keys.json', publicRL((_req, res) => {
       keyId,
       fingerprint: fingerprintVk(v.verifyingKey),
       vkB64u:      b64ue(v.verifyingKey),
-      algorithm:   'ML-DSA-87',
-      suite:       'dilithium5',
+      algorithm:   algorithmOf(v),
+      suite:       suiteNameOf(v),
       createdAt:   v.createdAt,
     });
   }
@@ -988,7 +1100,7 @@ route('GET', /^\/v3\/keys\/([^/]+)$/, publicRL((_req, res, m) => {
   if (!v) return err(res, 404, 'KEY_NOT_FOUND', keyId);
   json(res, 200, {
     keyId, label: v.label, createdAt: v.createdAt,
-    algorithm: 'ML-DSA-87', revoked: revoked.has(keyId),
+    algorithm: algorithmOf(v), revoked: revoked.has(keyId),
     verifyingKeyB64: b64ue(v.verifyingKey),
     verifyingKeyHex: Buffer.from(v.verifyingKey).toString('hex'),
     verifyingKeyLen: v.verifyingKey.length,
@@ -1079,6 +1191,7 @@ let shutdownCtl = null;
 const server = createServer(async (req, res) => {
   // 0. Request-Id: accept from caller if safe, else mint UUID. Echoed back.
   const reqId = extractOrMintRequestId(req);
+  warnUndeclaredProxy(req);
   applyRequestId(req, res, reqId);
   // W3C Trace Context (limitation #8). Inherit traceparent if present,
   // mint a fresh trace otherwise. Every audit event carries traceId+spanId.
@@ -1146,6 +1259,9 @@ shutdownCtl = createShutdown({
     async () => {
       if (verifyPool) {
         try { await verifyPool.shutdown(); } catch {}
+      }
+      if (signPoolReady) {
+        try { await (await signPoolReady).shutdown(); } catch {}
       }
     },
     () => { try { audit.close(); } catch {} },

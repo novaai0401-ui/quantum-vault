@@ -58,7 +58,7 @@
   },
   "scripts": {
     "demo": "node demo.mjs",
-    "test": "node demo.mjs"
+    "test": "node demo.mjs && node --test test/middleware.test.mjs test/hybrid.test.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^2.2.0",

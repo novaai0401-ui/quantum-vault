@@ -11,8 +11,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/)
 
 _Tracking v4.3 — see [ROADMAP.md](./ROADMAP.md#v43--production-ready-server-6-weeks)._
 
+### ⚠ Breaking changes
+
+- **Servers behind a reverse proxy must set `QV_TRUSTED_PROXY_CIDRS`** to the
+  proxy's addresses (Helm: `trustedProxyCidrs`). Otherwise all callers share the
+  proxy's IP: they share one rate limit, and the CIDR allowlist checks the proxy
+  instead of the client. If the proxy's address is inside
+  `QV_ADMIN_ALLOW_CIDRS`, every caller passes the allowlist (the admin token is
+  still required).
+- **Plaintext keystores (pre-v4.0) no longer load**, and `rotate-master` refuses
+  them. To upgrade, start once with `QV_REQUIRE_SEALED_KEYSTORE=false` to seal
+  the keys, then remove the setting. Keystores that are already sealed need no
+  action.
+- **Tokens issued as `Dual` or `Triple` no longer verify.** Re-issue them.
+
+### Security
+
+- **`Dual` (0x09) and `Triple` (0xFF) are now rejected.** They were never
+  implemented: tokens under those labels carried only an ML-DSA-87 signature.
+  Tokens already issued with them stop verifying; re-issue as `dilithium5` or
+  `hybrid`.
+- **The verifying key decides the suite.** A token whose suite byte does not
+  match its key fails with `SUITE_MISMATCH`, which blocks downgrades.
+- **Spoofed client IPs.** `X-Forwarded-For` was believed from any peer, so a
+  forged header bypassed the admin CIDR allowlist and rate limits. It is now
+  ignored unless it comes from `QV_TRUSTED_PROXY_CIDRS`.
+- **Keystore tampering.** Plaintext keys are refused, because anyone able to
+  write `keystore.json` could plant one without the master key. The server also
+  refuses to start if a verifying key does not match its signing key.
+- The Falcon helper process no longer inherits `QV_*` secrets.
+- CI actions are pinned to commit hashes, and release jobs get only the
+  permissions they need.
+- Patched `ctutils`, `cmov`, `block-buffer`, `serde_json` and `anyhow`.
+
+### Fixed
+
+- `/v3/health` no longer fails when the verify queue is non-empty.
+- Docs no longer claim suite 0x05 uses XChaCha20 in JavaScript (L16) or that
+  the server verify endpoints block replays (L17).
+
+### Changed
+
+- Default `QV_MAX_BODY_BYTES` is 128 KiB (was 64 KiB) to fit a hybrid token.
+
 ### Added
 
+- **Hybrid suite (0x20): ML-DSA-87 + SLH-DSA-SHA2-256f.** Both signatures must
+  verify, so breaking lattice cryptography alone does not allow forgery. Adds a
+  per-token AEAD key and 192-bit nonce. JS SDK: `generateHybridKeypair()`.
+  Server: `POST /v3/keygen {"suite":"hybrid"}`; signing runs on
+  `QV_SIGN_WORKERS` threads (default 2).
 - **Limitation-closure sweep (L2/L13/L15, I-2/I-5).**
   - **Key discovery document** — `GET /.well-known/sigvault-keys.json`
     lists every active (non-revoked) key with keyId, SHA3-256
